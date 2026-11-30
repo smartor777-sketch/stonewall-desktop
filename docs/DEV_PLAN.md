@@ -297,3 +297,50 @@ stonewall-desktop/    # вызывает stonewall-core напрямую, без
 ### Когда переходить
 
 Только когда связка Tauri + Python уже работает и golden-тесты стабильны: порт тогда превращается в механическую замену ядра под неизменный контракт, а не в переписывание всего сразу.
+
+---
+
+## Backlog из внешнего разбора (замечания пользователя)
+
+### Терминология и честная заявка
+
+- [ ] Разделить термины: **вирус** (файловый инфектор/самозаражение) vs **вредоносное ПО** vs **троян** (RAT/стилер/дроппер/даунлоадер/майнер/ransomware/rootkit/bootkit/макрос). В UI использовать «вредоносный/подозрительный файл», не только «вирус».
+- [ ] Не обещать лечение. Явно писать: сканер не дизинфицирует; трояны практически всегда удаляются/карантинятся; восстановление из чистого источника/переустановка/чистка автозагрузки/смена секретов. Карантин `add` + `restore`, без автоудаления.
+- [ ] Переименовать пользовательские строки «вирусные базы» → «антивирусные/вредоносные базы». В `MalwareBazaar`/`YARA`/`hashdb`/VirusTotal нет живых вирусов, только хеши/сигнатуры/правила/метаданные.
+- [ ] Документировать исключение для Kaspersky: `scanner/`, `%LOCALAPPDATA%\stonewall-desktop\db`, `scanner/.../rules`, `local_rules`, временные проверочные `.yar`, проектные target/node_modules; предупреждать, что правила YARA содержат фрагменты кода вирусов.
+
+### Скорость и что сравнивать
+
+- [ ] Сейчас `scan_roots()` + `want_file()` + `SKIP_DIR_NAMES` + `MAX_FILE_SIZE=64 МБ` + `ThreadPoolExecutor`; known-hash `sha256 in hashdb`. Не «каждый файл с каждым совпадением», но `rules.match` вызывается на каждом кандидате.
+- [ ] **Оптимизировать порядок:** дешёвые фильтры → точное сравнение known-bad hash → если совпал known-bad, пометить и short-circuit; YARA/подписи/глубокий анализ только для shortlist; early exit по критичным правилам; не применять все правила, если уже known-bad; кэш `sha256 + verdict + TTL`.
+- [ ] Сохранить transparent-отчёт: `files_scanned`, `files_errors`, `skipped`, `unknown`, `reasons`, `yara`, `signature`, `notes`, `limits`, `duration`, `mode`, `admin`.
+- [ ] Добавить метрики скорости и тесты `EICAR`/known-bad/safe/unknown/packed, чтобы ускорение не теряло detection.
+
+### Распаковка / unpacking
+
+- [ ] Добавить раздел в roadmap: антивирус = unpacker. Сейчас нет полноценной распаковки. 
+- [ ] Архивы `.zip/.rar/.7z/.iso/.cab/.msi/.wim`, nested archives, password-protected, self-extracting; `.docx/.xlsx`, OLE/macros, PDF JS; скрипты `ps1/bat/cmd/vbs/js`; Base64/`certutil`, `PowerShell -enc`, `DownloadString`, `certutil -decode`.
+- [ ] PE unpacking: packed executables, UPX-like, droppers, файлы «битые» для обычных анпакеров; сравнить распакованный образ с диском и памятью; YARA по raw + unpacked; не доверять расширению. Текущий `winmem` уже ищет `MEM_PRIVATE` + exec + PE header/MZ в памяти, но не диск-unpacker.
+- [ ] Явные лимиты: `MAX_FILE_SIZE`, timeout, nesting depth, memory, password-protected skipped, no execution; сообщать «не проверялось/частично»; временные файлы удаляются; не выполнять контент.
+- [ ] Не заявлять полноценную распаковку «всего и вся»; добавить golden-тесты packed/obfuscated.
+
+### Диск, BIOS/UEFI, самозащита
+
+- [ ] **Проверка диска:** SMART health, bad sectors, reallocated/pending sectors, filesystem integrity (`chkdsk`, read-only), bitrot, hidden/system partitions, EFI/ESP, Recycle Bin, Alternate Data Streams. Не смешивать с antivirus scan; read-only; отдельный режим.
+- [ ] **BIOS/UEFI:** firmware version, Secure Boot status, Secure Boot keys, UEFI variables, boot order, EFI binaries, MBR/GPT, bootloader, `ntoskrnl`, drivers, unsigned firmware/drivers; bootkit scan; offline/live USB для надёжности. Сейчас не реализовано.
+- [ ] **Self-defense:** защитить `stonewall-desktop.exe`, `scanner/`, `stonewall.db`, `config.json`, `db`, `history`, `quarantine`, logs от удаления/подмены; ACL; service/driver optional; minifilter realtime optional; не давать GUI elevated; no hiding; no tampering; no telemetry. Сейчас нет self-defense.
+- [ ] **Realtime backlog:** minifilter/user-mode hooks, process/memory events, autorun monitoring, network reputation, rollback, ransomware canary. Не часть текущего on-demand MVP.
+
+### «30% нового», неизвестные и realtime
+
+- [ ] Не заявлять гарантию детекта. Новое/unknown не ловится, пока нет сигнатуры/правила/эвристики/облачной репутации; «около 30%» — оценка детекции, не гарантия. 
+- [ ] Подчёркивать: `no realtime`, `no minifilter`, `no instant ransomware protection`, `no cloud reputation`, `no rollback`, `no kernel rootkit`, `no self-defense`, `unknown unknown`. `offline` означает нет сетевой проверки. 
+- [ ] Рекомендовать комбинировать с полноценным антивирусом, обновлениями, backups, правами least privilege; StoneWall = second opinion, не единственная защита.
+
+### Память предыдущих сканирований / хранилище
+
+- [ ] Сейчас отчёты `report_*.json/html` сохраняются, но GUI не показывает историю/дельту. Добавить history UI. 
+- [ ] MVP: **plain JSON settings** + **append-only JSONL history** + отдельные `report_*.json/html`. 
+- [ ] Later: **SQLite** `stonewall.db` как индекс/кэш (`scans`, `findings`, `notes`, `reports`, `vt_cache`, `autoruns`, `processes`, `scan_fingerprint`, FTS, TTL); `.db` rebuildable; schema version. 
+- [ ] Не «всё сразу в sqlite»: settings human-readable; keys not in repo/logs; atomic writes; no key logging; local-only.
+- [ ] Сохранять `scan_id`, `started/finished`, `duration`, `mode`, `admin`, `app_version`, `scanner_version`, `db_version`, `exit_code`, `counts`, `stats`, `notes`, `report_paths`, `scan_fingerprint`; delta `new/gone/score_changed/reason_changed/last_seen`; baseline.
