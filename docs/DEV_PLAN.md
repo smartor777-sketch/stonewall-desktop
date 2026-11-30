@@ -2,14 +2,26 @@
 
 Репозиторий: https://github.com/smartor777-sketch/stonewall-desktop/
 
+## Актуальное состояние (синхронизация с кодом)
+
+- **Версия:** `0.3.4`. Repo `smartor777-sketch/stonewall-desktop`, `main`.
+- **Stage 0:** repo + vendored scanner + own data dir + UPSTREAM; **но** root LICENSE и golden tests ещё не завершены; checkboxes ниже — исходный план, а не текущее состояние.
+- **Stage 1:** Tauri v2, `withGlobalTauri`, `core:default`, `scanner_status`, status UI, tabs, i18n, theme, no-console.
+- **Stage 2:** Python detection `py -3-64` + PATH + known dirs; `install_scanner` ставит только `yara-python psutil pefile`; key detection/save; **нет** silent Python installer; `open_python_download`, not embedded.
+- **Stage 3:** `scan` async + `spawn_blocking`, `CREATE_NO_WINDOW`, `PYTHONPATH`, `GLASSBOX_HOME`, `scan://log`, `scan://status`; `scan` JSON parse; `--no-open`; `--fast/--full`; `cancel_scan`; progress only raw logs, no `--progress-json`.
+- **Stage 4:** cards + score + reasons + context + signature + VT link + notes + summary + HTML + spoiler; **нет** filters/search/sort; **нет** full `autoruns`/`processes`; cancelled status.
+- **Stage 5:** `update_db`, `save_key`, `open_external`, key links, key prompts; **нет** `selftest`, `--rules`, `--offline` UI, `--no-vt`, `--no-memory`, `--vt-limit`, stale bases.
+- **Stage 6–9:** not implemented.
+- **Persistence:** reports persisted, GUI history not; see below.
+
 ## Исходные данные
 
 Берём за основу существующий проект [glassbox-antivirus](https://github.com/AlexKorole/glassbox-antivirus) (MIT, Python 3.10+ x64, Windows 10/11). Код скопирован в `scanner/glassbox_antivirus/` этого репозитория и обновляется вручную (коммит upstream и лицензия — в `scanner/UPSTREAM.md`):
 
-- CLI-команды: `glassbox scan`, `glassbox update`, `glassbox selftest`, `glassbox config`, `glassbox quarantine ...`.
+- CLI-команды (внутри vendored scanner): `python -m glassbox_antivirus scan`, `... update`, `... selftest`, `... config`, `... quarantine ...`. StoneWall Desktop не вызывает отдельный `glassbox` binary и не ставит PyPI-пакет; wrapper prog внутри сканера — `stonewall-desktop`.
 - Флаги сканирования: `--elevate`, `--full`, `--offline`, `--no-memory`, `--no-vt`, `--vt-limit N`, `--fast`, `--no-open`, дополнительные пути.
 - Коды выхода: `0` — ничего серьёзного, `1` — подозрительное, `2` — опасное.
-- Результат: HTML-отчёт + тот же набор данных в JSON, папка данных по умолчанию `%LOCALAPPDATA%\glassbox-scanner` (переопределяется `glassbox config --home` / `GLASSBOX_HOME`). StoneWall Desktop использует отдельную папку `%LOCALAPPDATA%\stonewall-desktop`.
+- Результат: HTML-отчёт + тот же набор данных в JSON, папка данных по умолчанию `%LOCALAPPDATA%\glassbox-scanner` (переопределяется `python -m glassbox_antivirus config --home` / `GLASSBOX_HOME`). StoneWall Desktop использует отдельную папку `%LOCALAPPDATA%\stonewall-desktop`, задаётся `STONEWALL_HOME`, передаётся сканеру как `GLASSBOX_HOME`.
 - Зависимости: `yara-python`, `psutil`, `pefile`. Никакой телеметрии, никаких автообновлений, сеть только в трёх местах (abuse.ch, GitHub/YARA Forge, VirusTotal).
 - Философия проекта — прозрачность: GUI **не должен** скрывать, что делает сканер. Все сетевые обращения, записи на диск, удаления остаются видимыми.
 
@@ -43,7 +55,7 @@
 
 | Вариант | Плюсы | Минусы | Когда выбирать |
 |---|---|---|---|
-| **A. Системный Python + `pip install glassbox-antivirus`** | минимум усилий, обновления через pip | зависит от состояния системы; нужен интернет при установке | базовый вариант |
+| **A. Системный Python + vendored scanner + `python -m pip install yara-python psutil pefile`** | минимум усилий, код сканера в репозитории, не зависит от upstream | нужен интернет для зависимостей, системный Python | базовый вариант |
 | **B. Embedded/portable Python в папке приложения** | не зависит от системы и прав, работает офлайн | +30–60 МБ в инсталляторе, нужно обновлять вручную | запасной, если pip заблокирован |
 | **C. PyInstaller onefile как sidecar** | один файл, без установки Python | сборка `yara-python` под Windows, ложные срабатывания антивируса | промежуточный шаг к Rust |
 
@@ -53,7 +65,7 @@
 
 - GUI **не должен** запускаться от имени администратора: WebView в elevated-процессе — лишняя поверхность атаки.
 - Проверку с правами запускает отдельный helper (`stonewall-elevate.exe` с манифестом `requireAdministrator`) или `ShellExecuteW(..., "runas", ...)`.
-- Сейчас `glassbox scan --elevate` сам перезапускается в отдельном окне — для GUI это плохо (теряется прогресс). Поэтому лучше вызывать не `--elevate`, а обычный `scan` из привилегированного helper'а, чтобы вывод всё равно перехватывался.
+- Сейчас `python -m glassbox_antivirus scan --elevate` сам перезапускается в отдельном окне — для GUI это плохо (теряется прогресс). Поэтому лучше вызывать не `--elevate`, а обычный `scan` из привилегированного helper'а, чтобы вывод всё равно перехватывался.
 
 ---
 
@@ -62,8 +74,8 @@
 ### Этап 0. Подготовка
 
 - [ ] Создать репозиторий `stonewall-desktop`, сохранить лицензию MIT и ссылку на оригинал.
-- [ ] Зафиксировать версию `glassbox-antivirus` (PyPI) или добавить исходники как submodule — чтобы GUI не сломался от обновления пакета.
-- [ ] Собрать **golden-тесты**: эталонные JSON/HTML-отчёты на контрольном наборе (EICAR, пара безопасных `.exe`/`.ps1`, `glassbox scan --fast --offline --no-vt`). Это понадобится и для Tauri, и позже для Rust.
+- [x] Vendored `scanner/glassbox_antivirus/`, pinned upstream commit в `scanner/UPSTREAM.md`; не используем PyPI `glassbox-antivirus`.
+- [ ] Собрать **golden-тесты**: эталонные JSON/HTML-отчёты на контрольном наборе (EICAR, пара безопасных `.exe`/`.ps1`, `python -m glassbox_antivirus scan --fast --offline --no-vt`). Это понадобится и для Tauri, и позже для Rust.
 - [ ] Зафиксировать требуемую версию Python: **3.10+ x64**, приоритет — `py -3-64`, затем `%LocalAppData%\Programs\Python\Python3xx\python.exe`, затем реестр `HKCU\Software\Python\PythonCore`.
 - [x] Своя папка данных: `%LOCALAPPDATA%\stonewall-desktop` (переопределяется `STONEWALL_HOME`); при запуске сканера передаётся как `GLASSBOX_HOME`.
 
@@ -89,7 +101,7 @@
    - показать кнопку «Установить Python» → скачать официальный `python-3.11.x-amd64.exe` с python.org и запустить тихо: `/quiet InstallAllUsers=0 PrependPath=1 Include_pip=1`;
    - при отсутствии сети — сообщение со ссылкой на python.org и возможностью указать путь к уже скачанному установщику вручную;
    - альтернатива (fallback B): распаковать вендорированный embedded Python в `%LOCALAPPDATA%\StoneWall Desktop\python`.
-3. Проверить/установить пакет: `python -m pip install glassbox-antivirus` (при необходимости `--user` или `--target` в папку приложения). Для офлайн-варианта — вендорированный wheel.
+3. Не ставить сам сканер из PyPI: код уже в `scanner/`. Установить только зависимости: `python -m pip install yara-python psutil pefile`.
 4. Проверка успеха: `python -c "import sys, glassbox_antivirus; print(sys.version); print(glassbox_antivirus.__file__)"`.
 5. Сохранить найденный путь к `python.exe` в конфиг GUI и поставить галочку «мастер пройден».
 6. Повторный запуск мастера доступен из меню «Настройки → Проверить установку».
@@ -126,9 +138,9 @@
 
 ### Этап 5. Базы, ключи, настройки
 
-- [ ] «Обновить базы» → `glassbox update [--rules core|extended|full]`, отдельный прогресс и учёт ограничения запросов abuse.ch (не чаще раза в час).
-- [ ] `glassbox selftest` как кнопка «Проверить установку на EICAR».
-- [ ] Поля для API-ключей. **Не** передавать ключ аргументом командной строки (попадает в историю/процесс-лист): писать `config.json` напрямую из Rust atomic-записью или передавать через stdin в `glassbox config --vt-key`. Файл `config.json` не должен попадать в логи.
+- [ ] «Обновить базы» → `python -m glassbox_antivirus update [--rules core|extended|full]`, отдельный прогресс и учёт ограничения запросов abuse.ch (не чаще раза в час).
+- [ ] `python -m glassbox_antivirus selftest` как кнопка «Проверить установку на EICAR».
+- [ ] Поля для API-ключей. **Не** передавать ключ аргументом командной строки (попадает в историю/процесс-лист): писать `config.json` напрямую из Rust atomic-записью (`save_key`) или передавать через stdin. Файл `config.json` не должен попадать в логи.
 - [ ] Переключатели `--offline`, `--no-vt`, `--no-memory`, `--vt-limit`.
 - [ ] Отображение даты/версии загруженных баз и предупреждение «базы не обновлялись N дней».
 
@@ -136,7 +148,7 @@
 
 ### Этап 6. Карантин
 
-- [ ] `glassbox quarantine list / add / restore / delete` в отдельном разделе.
+- [ ] `python -m glassbox_antivirus quarantine list / add / restore / delete` в отдельном разделе.
 - [ ] Явные диалоги подтверждения на `add` и особенно `delete`.
 - [ ] Чекбокс `--kill` по умолчанию выключен и с отдельным предупреждением.
 - [ ] Напоминание после карантина: «удалите запись автозагрузки, например через Autoruns» — как в README.
@@ -193,7 +205,7 @@ stonewall-desktop/
 ├─ src/                    # frontend: кнопки, отчёт, карантин
 ├─ src-tauri/
 │  ├─ src/main.rs          # Tauri builder, commands
-│  ├─ src/scanner.rs       # запуск процесса, events, state
+│  ├─ src/scan.rs          # запуск процесса, events, state
 │  ├─ src/setup.rs         # поиск/установка Python и пакета
 │  ├─ src/report.rs        # парсинг JSON-отчёта
 │  ├─ src/privilege.rs     # elevated helper
@@ -206,7 +218,43 @@ stonewall-desktop/
 
 ---
 
-## 5. Перспектива: полный переход на Rust
+## 5. Терминология, область защиты и честные ограничения
+
+**Терминология.** «Вирус» в строгом смысле — вредоносная программа, способная заражать другие файлы. Сейчас файловые инфекторы редки, но не исчезли. Основной массив — **вредоносное ПО**, прежде всего трояны: стилеры, RAT, дропперы/даунлоадеры, рекламные загрузчики, майнеры, рейнсомвар, скрипты, макросы, rootkit/bootkit, не только «вирусы». Поэтому в UI лучше писать «вредоносный/подозрительный файл», а не всегда «вирус».
+
+**«Вирусные базы» = антивирусные базы.** В `MalwareBazaar`, `YARA`, `hashdb`, VirusTotal нет самих живых вирусов; хранятся сигнатуры/хеши/правила/метаданные известного вредоносного ПО. В пользовательских строках используем «антивирусные/вредоносные базы», чтобы не пугать «вирусами в базе».
+
+**Лечение.** Сканер не лечит файлы. Трояны, как правило, не дизинфицируются: удаляются/карантинятся + чистка автозагрузки + переустановка из надёжного источника + смена паролей/проверка системы. Нельзя заявлять «вылечим». Если не аналитик — не стоит пытаться сохранять подозрительный файл «на всякий случай»; безопаснее переносить в карантин с возможностью restore, проверять и удалять.
+
+**Скорость.** Текущий `scan_roots()` + `want_file()` + `SKIP_DIR_NAMES` + `MAX_FILE_SIZE=64 МБ` + `ThreadPoolExecutor`, пропуск своих `is_own`, системных `WinSxS`, кэшей, симлинков и нерелевантных расширений. Known-hash check — `sha256 in hashdb`. Но `rules.match` сейчас вызывается для каждого кандидата и применяются все совпадающие YARA-правила. Для большей скорости можно оптимизировать: сначала дешёвые фильтры → точное сравнение хеша; если точное совпадение known-bad найдено, пометить и не гонять полный YARA; YARA/подписи/глубокий анализ — только после shortlist; early exit по критичным правилам; кэшировать `sha256 + verdict`. Но пропускать проверки полностью нельзя без отдельного риска.
+
+**Распаковка.** Текущий план распаковки отсутствует. Обязательно добавить backlog: архивы `.zip/.rar/.7z/.iso/.cab/.msi`, вложенные архивы, password-protected, self-extracting, `.docx/.xlsx`, OLE/macros, PowerShell-обфускация, Base64, `certutil`, PE unpacking, packed executables. Антивирусная проверка не должна доверять расширению. `scanner.py` уже ищет «PE-заголовок + неправильное расширение» и сканирует память, чтобы увидеть распакованный код, но не является полноценным unpacker'ом. Сейчас пользовательское ограничение: файлы >64 МБ не проверяются содержимым.
+
+**Диск/BIOS/self-defense.** Не реализовано и не заявляется: проверка диска (SMART, bad sectors, FS integrity), проверка BIOS/UEFI, firmware, bootloader/EFI, MBR/GPT, самозащита, защита от удаления/подмены приложения, установка драйвера, minifilter, kernel rootkit detection, скрытие активности. Честно писать в README/UI.
+
+**Не защита в реальном времени.** On-demand scanner + optional VT + no realtime + no minifilter + no cloud reputation + no rollback ≠ защита от мгновенных ransomware/stealer. Современные антивирусы знают не всё и не мгновенно; «около 30% нового дня» как оценка детекции новых образцов не гарантия. StoneWall Desktop — «второе мнение», не замена полноценному антивирусу.
+
+---
+
+## 6. Память о предыдущих сканированиях и выбор хранилища
+
+**Что сейчас.** Сканер пишет `report_*.json` + `report_*.html` в `%LOCALAPPDATA%\stonewall-desktop\reports`, не удаляет старые отчёты, но GUI не строит историю и не показывает сравнения. `scanner_status` смотрит только базы/ключи, не прошлые сканы. 
+
+**Требование.** Запоминать предыдущие сканы: дата/время, mode, admin, duration, `counts`, `stats`, `notes`, `report_json_path`, `report_html_path`, `exit_code`, `scanner_version`, `db_version`, `app_version`, `scan_fingerprint`. UI: список истории, открыть отчёт, сравнить с прошлым, `delta` (`new`, `gone`, `score_changed`, `reason_changed`), `last seen`, baseline, `history.jsonl`. 
+
+**Текстовые файлы vs SQLite.** 
+
+- **Настройки:** plain JSON `config.json` + `STONEWALL_HOME` + `home.txt`, атомарный write `tmp + rename`, schema version, no secrets in repo/logs. Человекочитаемо, grep, backup, transparency. Ключи — в локальном `config.json`, не коммитить; лучше позже Credential Manager. 
+- **Full reports:** оставить `report_*.json/html`, это доказательства. 
+- **History:** append-only JSONL `history/scans.jsonl`, один scan summary на строку, `report_*` отдельно. Просто, transparent, легко читать, не ломается сразу при порче одной строки. 
+- **Quarantine:** metadata JSON + `.bin`, как сейчас. 
+- **SQLite:** `%LOCALAPPDATA%\stonewall-desktop\stonewall.db`, `scans`, `findings`, `notes`, `reports`, `vt_cache`, `autoruns`, `processes`, `scan_fingerprint`, FTS/queries, TTL. Лучше при сотнях сканов/поиске/дедупликации. Rust `rusqlite` / `sqlx`. 
+
+**Рекомендация.** Не «всё сразу в sqlite». Настройки — текст JSON; отчёты — текст JSON/HTML; история MVP — append-only JSONL; **SQLite — добавить позже как индекс/кэш** поверх `reports`, с возможностью пересоздать `.db`. Гибрид.
+
+---
+
+## 7. Перспектива: полный переход на Rust
 
 **Это отдельный проект, не часть описанных выше этапов.** Делать его имеет смысл, если нужен один нативный бинарник без Python, без pip и с прямой интеграцией в Tauri.
 

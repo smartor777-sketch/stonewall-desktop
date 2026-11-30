@@ -67,7 +67,7 @@ export const messages = {
 
   aboutTitle: 'About',
   aboutText:
-    'StoneWall Desktop is a lightweight antivirus scanner. It checks your computer only when you start it, explains every finding and never deletes anything without your confirmation. It does not run in the background and does not upload your files.',
+    'StoneWall Desktop is a lightweight antivirus scanner (not a replacement for a full antivirus). It checks on demand, does not heal or delete without confirmation, does not run in the background, no real-time protection. Files are not uploaded; only SHA-256 may go to VirusTotal if VT checking is enabled; offline disables network. No disk/BIOS checks and no self-defense.',
 
   installed: 'installed (local)',
   notInstalled: 'not installed',
