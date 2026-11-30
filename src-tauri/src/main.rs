@@ -1,0 +1,85 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod setup;
+
+use serde::Serialize;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScannerStatus {
+    app_version: &'static str,
+    python_installed: bool,
+    python_version: String,
+    python_path: String,
+    scanner_installed: bool,
+    scanner_version: String,
+    data_dir: String,
+    keys_status: String,
+    bases_date: String,
+}
+
+#[tauri::command]
+fn scanner_status() -> ScannerStatus {
+    let python = setup::find_python();
+    let local_version = python.as_ref().and_then(setup::find_scanner_version);
+    let scanner_installed = local_version.is_some();
+    let scanner_version = local_version
+        .map(|version| format!("{version} (локально)"))
+        .unwrap_or_else(|| "—".to_string());
+    let data_dir = setup::data_dir();
+
+    ScannerStatus {
+        app_version: env!("CARGO_PKG_VERSION"),
+        python_installed: python.is_some(),
+        python_version: python
+            .as_ref()
+            .map(|item| format!("{} (x{})", item.version, item.bits))
+            .unwrap_or_else(|| "—".to_string()),
+        python_path: python
+            .as_ref()
+            .map(|item| item.executable.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "—".to_string()),
+        scanner_installed,
+        scanner_version,
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        keys_status: setup::keys_status(&data_dir),
+        bases_date: setup::bases_status(&data_dir),
+    }
+}
+
+#[tauri::command]
+fn install_scanner() -> Result<String, String> {
+    let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
+    setup::install_scanner(&python)
+}
+
+#[tauri::command]
+fn open_python_download() -> Result<(), String> {
+    let mut command = Command::new("cmd");
+    command.creation_flags(CREATE_NO_WINDOW);
+    command.args([
+        "/c",
+        "start",
+        "",
+        "https://www.python.org/downloads/windows/",
+    ]);
+    command
+        .spawn()
+        .map_err(|error| format!("Не удалось открыть страницу: {error}"))?;
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            scanner_status,
+            install_scanner,
+            open_python_download
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running StoneWall Desktop");
+}

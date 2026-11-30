@@ -1,0 +1,14 @@
+{
+  "name": "stonewall-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "StoneWall Desktop — GUI shell for glassbox-antivirus (Tauri + Python)",
+  "scripts": {
+    "check:js": "node --check src/main.js && node --check src/utils/logger.js",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

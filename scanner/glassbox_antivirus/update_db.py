@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Обновление баз сканера.
+
+  * Хеши известных вредоносов — MalwareBazaar (abuse.ch). Нужен бесплатный ключ
+    с https://auth.abuse.ch/ — укажите его в config.json («abusech_auth_key»),
+    путь к файлу показывает команда «glassbox config».
+    Полную выгрузку abuse.ch просит скачивать не чаще раза в час.
+  * Правила YARA — сборка YARA Forge (core / extended / full).
+"""
+import datetime
+import io
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+from . import common
+
+# С 2026 года abuse.ch отдаёт выгрузки только по новому адресу, ключ вставляется в путь.
+MB_FULL_URL = "https://mb-api.abuse.ch/v2/files/exports/{key}/sha256_full.txt.zip"
+FORGE_URL = "https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-{}.zip"
+HEX64 = re.compile(rb"^[0-9a-fA-F]{64}$")
+
+
+def download(url, headers=None, label=""):
+    req = urllib.request.Request(url, headers={"User-Agent": "glassbox-antivirus-updater/1.0", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        total = int(r.headers.get("Content-Length") or 0)
+        buf = io.BytesIO()
+        done = 0
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            buf.write(chunk)
+            done += len(chunk)
+            mb = done / 1048576
+            msg = f"\r    {label}: {mb:.1f} МБ" + (f" из {total / 1048576:.1f} МБ" if total else "")
+            print(msg, end="", flush=True)
+        print()
+        return buf.getvalue()
+
+
+def update_hashes(auth_key):
+    if not auth_key:
+        print("[!] Нет ключа abuse.ch — база хешей не обновлена.")
+        print("    Получите бесплатный ключ на https://auth.abuse.ch/ и впишите его в файл настроек:")
+        print(f"    {common.CONFIG_FILE}")
+        return None
+    print("[*] Скачиваю базу хешей MalwareBazaar…")
+    try:
+        raw = download(MB_FULL_URL.format(key=urllib.parse.quote(auth_key.strip(), safe="")),
+                       {"Auth-Key": auth_key.strip()}, "MalwareBazaar")
+    except urllib.error.HTTPError as e:
+        hint = {401: "ключ не принят", 403: "ключ не принят", 404: "адрес выгрузки не найден",
+                410: "адрес выгрузки устарел", 429: "слишком частые запросы, подождите час"}.get(e.code, "")
+        print(f"[!] MalwareBazaar ответил ошибкой {e.code}" + (f" ({hint})" if hint else "") + ".")
+        return None
+    except Exception as e:
+        print(f"[!] Не удалось скачать базу хешей: {str(e).replace(auth_key, '***')}")
+        return None
+
+    hashes = set()
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            for name in z.namelist():
+                with z.open(name) as f:
+                    for line in f:
+                        line = line.strip()
+                        if HEX64.match(line):
+                            hashes.add(bytes.fromhex(line.decode()))
+    except zipfile.BadZipFile:
+        # Иногда сервер отдаёт текст вместо архива (например, сообщение об ошибке).
+        for line in raw.splitlines():
+            line = line.strip()
+            if HEX64.match(line):
+                hashes.add(bytes.fromhex(line.decode()))
+    if len(hashes) < 1000:
+        print(f"[!] В ответе слишком мало хешей ({len(hashes)}) — похоже, сервер вернул ошибку. База не изменена.")
+        print("    Начало ответа:", raw[:200].decode("utf-8", "replace"))
+        return None
+    hashes.add(bytes.fromhex(common.EICAR_SHA256))  # для самопроверки
+    data = b"".join(sorted(hashes))
+    os.makedirs(common.DB_DIR, exist_ok=True)
+    tmp = common.HASHES_FILE + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, common.HASHES_FILE)
+    print(f"[+] Хешей в базе: {len(hashes):,}".replace(",", " "))
+    return len(hashes)
+
+
+def update_rules(package):
+    print(f"[*] Скачиваю правила YARA Forge ({package})…")
+    try:
+        raw = download(FORGE_URL.format(package), label="YARA Forge")
+    except Exception as e:
+        print(f"[!] Не удалось скачать правила: {e}")
+        return False
+    os.makedirs(common.RULES_DIR, exist_ok=True)
+    found = False
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        for name in z.namelist():
+            if name.lower().endswith(".yar"):
+                # Оставляем только одну сборку, чтобы правила не дублировались.
+                for old in os.listdir(common.RULES_DIR):
+                    if old.startswith("yara-forge-"):
+                        os.remove(os.path.join(common.RULES_DIR, old))
+                with z.open(name) as src, open(os.path.join(common.RULES_DIR, f"yara-forge-{package}.yar"),
+                                               "wb") as dst:
+                    dst.write(src.read())
+                found = True
+                break
+    if not found:
+        print("[!] В архиве не нашлось файла с правилами.")
+    return found
+
+
+def add_arguments(ap):
+    ap.add_argument("--rules", choices=["core", "extended", "full"], default="core",
+                    help="набор правил YARA Forge: core — меньше ложных срабатываний (по умолчанию)")
+    ap.add_argument("--skip-hashes", action="store_true", help="не обновлять базу хешей")
+    ap.add_argument("--skip-rules", action="store_true", help="не обновлять правила YARA")
+    ap.add_argument("--auth-key", help="ключ abuse.ch (иначе берётся из config.json)")
+
+
+def run(args):
+    cfg = common.load_config()
+    info = common.load_db_info()
+    if not args.skip_hashes:
+        n = update_hashes(args.auth_key or cfg.get("abusech_auth_key"))
+        if n:
+            info["hashes"] = n
+            info["hashes_updated"] = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+    if not args.skip_rules:
+        if update_rules(args.rules):
+            info["rules_package"] = args.rules
+    print("[*] Компилирую правила YARA…")
+    try:
+        rules = common.compile_rules()
+    except ImportError:
+        print("[!] Не установлена библиотека yara-python: pip install yara-python")
+        return 1
+    n_rules = common.count_rules(rules) if rules else 0
+    print(f"[+] Правил YARA: {n_rules}")
+    info["rules"] = n_rules
+    info["updated"] = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+    common.save_db_info(info)
+    print("[+] Готово. Проверить базы: glassbox selftest")
+    print("    Запустить проверку компьютера: glassbox scan --elevate")
+    return 0
+

@@ -1,0 +1,293 @@
+"""Общие настройки, пути и загрузка баз для сканера."""
+import base64
+import json
+import os
+import sys
+
+APP_NAME = "glassbox-antivirus"
+# Имя папки данных осталось от первого названия проекта, чтобы у тех,
+# кто уже пользуется сканером, не потерялись ключи, базы и отчёты.
+DATA_DIR_NAME = "glassbox-scanner"
+__version__ = "0.1.0"
+
+IS_WIN = os.name == "nt"
+
+# Папка самого пакета (код и встроенные правила).
+PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+BUILTIN_RULES_DIR = os.path.join(PKG_DIR, "rules")
+
+
+def default_data_dir():
+    """Папка данных по умолчанию.
+
+    Windows: %LOCALAPPDATA%\\glassbox-scanner
+    Linux:   ~/.local/share/glassbox-scanner
+    """
+    if IS_WIN:
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, DATA_DIR_NAME)
+
+
+# Если пользователь выбрал свою папку (glassbox config --home), путь к ней
+# хранится в этом маленьком файле внутри папки по умолчанию.
+HOME_POINTER_FILE = os.path.join(default_data_dir(), "home.txt")
+
+
+def normalize_path(path):
+    return os.path.abspath(os.path.expandvars(os.path.expanduser(path.strip().strip('"'))))
+
+
+def _data_dir():
+    """Возвращает (папка данных, откуда взята).
+
+    Порядок: переменная окружения GLASSBOX_HOME → своя папка из home.txt → папка по умолчанию.
+    """
+    if os.environ.get("GLASSBOX_HOME"):
+        # При --elevate папка передаётся новому окну через переменную; сохраняем, откуда она была взята.
+        src = os.environ.get("GLASSBOX_HOME_FROM", "env")
+        return normalize_path(os.environ["GLASSBOX_HOME"]), (src if src in ("env", "custom", "default") else "env")
+    try:
+        with open(HOME_POINTER_FILE, encoding="utf-8-sig") as f:
+            custom = f.read().strip()
+        if custom:
+            return normalize_path(custom), "custom"
+    except OSError:
+        pass
+    return default_data_dir(), "default"
+
+
+def data_dir_source_text():
+    return {"env": "задана переменной окружения GLASSBOX_HOME",
+            "custom": "своя, выбрана командой glassbox config --home",
+            "default": "по умолчанию"}[DATA_DIR_SOURCE]
+
+
+DATA_DIR, DATA_DIR_SOURCE = _data_dir()
+DB_DIR = os.path.join(DATA_DIR, "db")
+RULES_DIR = os.path.join(DB_DIR, "rules")
+LOCAL_RULES_DIR = os.path.join(DATA_DIR, "local_rules")
+HASHES_FILE = os.path.join(DB_DIR, "hashes.bin")
+COMPILED_RULES = os.path.join(DB_DIR, "rules.yarc")
+DB_INFO_FILE = os.path.join(DB_DIR, "info.json")
+QUARANTINE_DIR = os.path.join(DATA_DIR, "quarantine")
+REPORTS_DIR = os.path.join(DATA_DIR, "reports")
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+
+CONFIG_TEMPLATE = '{\n  "vt_api_key": "",\n  "abusech_auth_key": ""\n}\n'
+
+
+def ensure_data_dir():
+    """Создаёт папку данных и пустой config.json. Возвращает True, если config.json только что создан."""
+    os.makedirs(LOCAL_RULES_DIR, exist_ok=True)
+    if not os.path.isfile(CONFIG_FILE):
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            f.write(CONFIG_TEMPLATE)
+        return True
+    return False
+
+
+def read_config_file():
+    """Читает только config.json, без подстановки переменных окружения."""
+    if not os.path.isfile(CONFIG_FILE):
+        return {}
+    with open(CONFIG_FILE, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+def write_config_file(cfg):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, CONFIG_FILE)
+
+
+def inside_git_repo(path):
+    """True, если папка лежит внутри git-репозитория (там ключи легко случайно опубликовать)."""
+    cur = os.path.abspath(path)
+    while True:
+        if os.path.isdir(os.path.join(cur, ".git")):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+# Внешние переменные, которые используют некоторые правила YARA.
+YARA_EXTERNALS = {"filename": "", "filepath": "", "extension": "", "filetype": "", "owner": ""}
+
+
+def setup_console():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def load_config():
+    cfg = {}
+    if os.path.isfile(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, encoding="utf-8-sig") as f:
+                cfg = json.load(f)
+        except Exception as e:
+            print(f"[!] Не удалось прочитать {CONFIG_FILE}: {e}")
+    # Переменные окружения имеют приоритет над файлом.
+    if os.environ.get("VT_API_KEY"):
+        cfg["vt_api_key"] = os.environ["VT_API_KEY"]
+    if os.environ.get("ABUSECH_AUTH_KEY"):
+        cfg["abusech_auth_key"] = os.environ["ABUSECH_AUTH_KEY"]
+    return cfg
+
+
+def load_db_info():
+    try:
+        with open(DB_INFO_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_db_info(info):
+    os.makedirs(DB_DIR, exist_ok=True)
+    with open(DB_INFO_FILE, "w", encoding="utf-8") as f:
+        json.dump(info, f, ensure_ascii=False, indent=2)
+
+
+class HashDB:
+    """Отсортированный массив SHA-256 (по 32 байта) с двоичным поиском.
+
+    Миллион хешей занимает 32 МБ памяти, поиск — около 20 сравнений.
+    """
+
+    def __init__(self, path=HASHES_FILE):
+        with open(path, "rb") as f:
+            self.data = f.read()
+        if len(self.data) % 32:
+            raise ValueError("файл базы хешей повреждён")
+        self.n = len(self.data) // 32
+
+    def __len__(self):
+        return self.n
+
+    def __contains__(self, hexdigest):
+        try:
+            key = bytes.fromhex(hexdigest)
+        except (ValueError, TypeError):
+            return False
+        lo, hi = 0, self.n
+        data = self.data
+        while lo < hi:
+            mid = (lo + hi) // 2
+            cur = data[mid * 32: mid * 32 + 32]
+            if cur < key:
+                lo = mid + 1
+            elif cur > key:
+                hi = mid
+            else:
+                return True
+        return False
+
+
+def load_hashdb():
+    if not os.path.isfile(HASHES_FILE):
+        return None
+    try:
+        return HashDB()
+    except Exception as e:
+        print(f"[!] База хешей не загружена: {e}")
+        return None
+
+
+def _rule_sources():
+    sources = {}
+    for folder, prefix in ((BUILTIN_RULES_DIR, "builtin_"), (RULES_DIR, "db_"), (LOCAL_RULES_DIR, "local_")):
+        if not os.path.isdir(folder):
+            continue
+        for name in sorted(os.listdir(folder)):
+            if name.lower().endswith((".yar", ".yara")):
+                ns = prefix + os.path.splitext(name)[0]
+                sources[ns] = os.path.join(folder, name)
+    return sources
+
+
+def compile_rules(verbose=True):
+    """Компилирует все правила из db/rules и local_rules в db/rules.yarc.
+
+    Если какой-то файл с правилами не компилируется, он пропускается,
+    а остальные всё равно собираются.
+    """
+    import yara
+
+    sources = _rule_sources()
+    if not sources:
+        return None
+    try:
+        rules = yara.compile(filepaths=sources, externals=YARA_EXTERNALS)
+    except yara.Error as e:
+        if verbose:
+            print(f"[!] Ошибка компиляции правил, проверяю файлы по одному: {e}")
+        good = {}
+        for ns, path in sources.items():
+            try:
+                yara.compile(filepath=path, externals=YARA_EXTERNALS)
+                good[ns] = path
+            except yara.Error as e2:
+                print(f"[!] Пропускаю файл правил {os.path.basename(path)}: {e2}")
+        if not good:
+            return None
+        rules = yara.compile(filepaths=good, externals=YARA_EXTERNALS)
+    os.makedirs(DB_DIR, exist_ok=True)
+    rules.save(COMPILED_RULES)
+    return rules
+
+
+def load_rules():
+    """Загружает скомпилированные правила; перекомпилирует, если исходники новее."""
+    try:
+        import yara
+    except ImportError:
+        print("[!] Библиотека yara-python не установлена — проверка правилами YARA отключена.")
+        return None
+    sources = _rule_sources()
+    if not sources:
+        return None
+    newest = max(os.path.getmtime(p) for p in sources.values())
+    if os.path.isfile(COMPILED_RULES) and os.path.getmtime(COMPILED_RULES) >= newest:
+        try:
+            return yara.load(COMPILED_RULES)
+        except yara.Error:
+            pass
+    print("[*] Компилирую правила YARA…")
+    return compile_rules()
+
+
+def count_rules(rules):
+    try:
+        return sum(1 for _ in rules)
+    except Exception:
+        return 0
+
+
+# Тестовая строка EICAR хранится в перевёрнутом и закодированном виде,
+# чтобы настоящий антивирус не принял сам сканер за тестовый файл.
+_EICAR_REV_B64 = ("KkgrSCQhRUxJRi1UU0VULVNVUklWSVROQS1EUkFETkFUUy1SQUNJRSR9NylDQzcpXlAo"
+                  "NDVYWlBcNFtQQUAlUCFPNVg=")
+EICAR_SHA256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+
+
+def has_pe_header(head):
+    """Проверяет, что данные начинаются с заголовка исполняемого файла Windows (MZ + PE)."""
+    if len(head) < 0x40 or head[:2] != b"MZ":
+        return False
+    e_lfanew = int.from_bytes(head[0x3C:0x40], "little")
+    return 0 < e_lfanew < len(head) - 4 and head[e_lfanew:e_lfanew + 4] == b"PE\0\0"
+
+
+def eicar_bytes():
+    return base64.b64decode(_EICAR_REV_B64)[::-1]

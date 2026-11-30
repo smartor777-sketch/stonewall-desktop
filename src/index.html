@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StoneWall Desktop</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>StoneWall Desktop</h1>
+        <p class="subtitle">Лёгкий сканер-антивирус: проверка по запросу, без фоновой работы</p>
+      </div>
+      <span id="bridge-badge" class="badge">демо-режим</span>
+    </header>
+
+    <main>
+      <section class="panel" aria-labelledby="status-title">
+        <h2 id="status-title">Статус</h2>
+        <dl class="status-grid">
+          <dt>Версия приложения</dt>
+          <dd id="app-version">—</dd>
+
+          <dt>Python</dt>
+          <dd id="python-version">—</dd>
+
+          <dt>Путь Python</dt>
+          <dd id="python-path">—</dd>
+
+          <dt>Сканер</dt>
+          <dd id="scanner-status">—</dd>
+
+          <dt>Версия сканера</dt>
+          <dd id="scanner-version">—</dd>
+
+          <dt>Папка данных</dt>
+          <dd id="data-dir">—</dd>
+
+          <dt>API-ключи</dt>
+          <dd id="keys-status">—</dd>
+
+          <dt>Обновление баз</dt>
+          <dd id="bases-date">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel" aria-labelledby="actions-title">
+        <h2 id="actions-title">Действия</h2>
+        <div class="actions">
+          <button id="scanFast" type="button">Быстрая проверка</button>
+          <button id="scanFull" type="button">Полная проверка</button>
+          <button id="updateDb" type="button">Обновить базы</button>
+          <button id="quarantine" type="button">Карантин</button>
+        </div>
+        <p class="hint">Кнопки подключаются по мере реализации этапов 3–6 плана разработки.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="setup-title">
+        <h2 id="setup-title">Настройка</h2>
+        <div class="actions">
+          <button id="installScanner" type="button" data-requires-tauri>Установить сканер</button>
+          <button id="refreshStatus" type="button" data-requires-tauri>Обновить статус</button>
+          <button id="openPython" type="button" data-requires-tauri>Скачать Python</button>
+        </div>
+        <p id="setup-message" class="hint" role="status">—</p>
+      </section>
+
+      <section class="panel" aria-labelledby="about-title">
+        <h2 id="about-title">О проекте</h2>
+        <p>
+          StoneWall Desktop — лёгкий сканер-антивирус. Проверяет компьютер, когда вы его запустили,
+          показывает находки с объяснениями и ничего не удаляет без вашего подтверждения. Не работает
+          в фоне и не отправляет ваши файлы в сеть.
+        </p>
+      </section>
+    </main>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
