@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod report;
+mod scan;
 mod setup;
 
 use serde::Serialize;
@@ -52,9 +54,13 @@ fn scanner_status() -> ScannerStatus {
 }
 
 #[tauri::command]
-fn install_scanner() -> Result<String, String> {
-    let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
-    setup::install_scanner(&python)
+async fn install_scanner() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
+        setup::install_scanner(&python)
+    })
+    .await
+    .map_err(|error| format!("Задача установки прервана: {error}"))?
 }
 
 #[tauri::command]
@@ -73,12 +79,29 @@ fn open_python_download() -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn open_report(path: String) -> Result<(), String> {
+    let report_path = std::path::Path::new(&path);
+    if !report_path.is_file() {
+        return Err("Файл отчёта не найден".to_string());
+    }
+    let mut command = Command::new("cmd");
+    command.creation_flags(CREATE_NO_WINDOW);
+    command.args(["/c", "start", "", &path]);
+    command
+        .spawn()
+        .map_err(|error| format!("Не удалось открыть отчёт: {error}"))?;
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             scanner_status,
             install_scanner,
-            open_python_download
+            open_python_download,
+            open_report,
+            scan::scan
         ])
         .run(tauri::generate_context!())
         .expect("error while running StoneWall Desktop");

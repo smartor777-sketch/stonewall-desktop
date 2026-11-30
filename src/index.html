@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,72 +8,105 @@
   </head>
   <body>
     <header class="topbar">
-      <div>
+      <div class="brand">
         <h1>StoneWall Desktop</h1>
-        <p class="subtitle">Лёгкий сканер-антивирус: проверка по запросу, без фоновой работы</p>
+        <p class="subtitle" data-i18n="subtitle">Лёгкий сканер-антивирус: проверка по запросу, без фоновой работы</p>
       </div>
-      <span id="bridge-badge" class="badge">демо-режим</span>
+      <nav class="tabs" aria-label="Разделы">
+        <button id="tabStatus" class="tab active" type="button" data-view="status" data-i18n="tabStatus">Статус</button>
+        <button id="tabScanner" class="tab" type="button" data-view="scanner" data-i18n="tabScanner">Сканер</button>
+        <button id="tabAbout" class="tab" type="button" data-view="about" data-i18n="tabAbout">О проекте</button>
+      </nav>
+      <div class="header-controls">
+        <button id="langToggle" class="pill" type="button" title="Switch language">EN</button>
+        <button id="themeToggle" class="pill" type="button" title="Toggle theme">☀ Светлая</button>
+      </div>
     </header>
 
     <main>
-      <section class="panel" aria-labelledby="status-title">
-        <h2 id="status-title">Статус</h2>
-        <dl class="status-grid">
-          <dt>Версия приложения</dt>
-          <dd id="app-version">—</dd>
+      <div id="view-status" class="view">
+        <section class="panel" aria-labelledby="status-title">
+          <h2 id="status-title" data-i18n="statusTitle">Статус</h2>
+          <dl class="status-grid">
+            <dt data-i18n="appVersion">Версия приложения</dt>
+            <dd id="app-version">—</dd>
 
-          <dt>Python</dt>
-          <dd id="python-version">—</dd>
+            <dt data-i18n="python">Python</dt>
+            <dd id="python-version">—</dd>
 
-          <dt>Путь Python</dt>
-          <dd id="python-path">—</dd>
+            <dt data-i18n="pythonPath">Путь Python</dt>
+            <dd id="python-path">—</dd>
 
-          <dt>Сканер</dt>
-          <dd id="scanner-status">—</dd>
+            <dt data-i18n="scanner">Сканер</dt>
+            <dd id="scanner-status">—</dd>
 
-          <dt>Версия сканера</dt>
-          <dd id="scanner-version">—</dd>
+            <dt data-i18n="scannerVersion">Версия сканера</dt>
+            <dd id="scanner-version">—</dd>
 
-          <dt>Папка данных</dt>
-          <dd id="data-dir">—</dd>
+            <dt data-i18n="dataDir">Папка данных</dt>
+            <dd id="data-dir">—</dd>
 
-          <dt>API-ключи</dt>
-          <dd id="keys-status">—</dd>
+            <dt data-i18n="keys">API-ключи</dt>
+            <dd id="keys-status">—</dd>
 
-          <dt>Обновление баз</dt>
-          <dd id="bases-date">—</dd>
-        </dl>
-      </section>
+            <dt data-i18n="bases">Обновление баз</dt>
+            <dd id="bases-date">—</dd>
 
-      <section class="panel" aria-labelledby="actions-title">
-        <h2 id="actions-title">Действия</h2>
-        <div class="actions">
-          <button id="scanFast" type="button">Быстрая проверка</button>
-          <button id="scanFull" type="button">Полная проверка</button>
-          <button id="updateDb" type="button">Обновить базы</button>
-          <button id="quarantine" type="button">Карантин</button>
-        </div>
-        <p class="hint">Кнопки подключаются по мере реализации этапов 3–6 плана разработки.</p>
-      </section>
+            <dt data-i18n="bridge">Tauri-мост</dt>
+            <dd id="bridge-badge" class="badge">демо-режим</dd>
+          </dl>
+        </section>
 
-      <section class="panel" aria-labelledby="setup-title">
-        <h2 id="setup-title">Настройка</h2>
-        <div class="actions">
-          <button id="installScanner" type="button" data-requires-tauri>Установить сканер</button>
-          <button id="refreshStatus" type="button" data-requires-tauri>Обновить статус</button>
-          <button id="openPython" type="button" data-requires-tauri>Скачать Python</button>
-        </div>
-        <p id="setup-message" class="hint" role="status">—</p>
-      </section>
+        <section class="panel" aria-labelledby="setup-title">
+          <h2 id="setup-title" data-i18n="setupTitle">Мастер установки компонентов</h2>
+          <div class="actions">
+            <button id="installScanner" type="button" data-requires-tauri data-i18n="installScanner">Установить сканер</button>
+            <button id="refreshStatus" type="button" data-requires-tauri data-i18n="refreshStatus">Обновить статус</button>
+            <button id="openPython" type="button" data-requires-tauri data-i18n="openPython">Скачать Python</button>
+          </div>
+          <p id="setup-message" class="hint" role="status">—</p>
+        </section>
+      </div>
 
-      <section class="panel" aria-labelledby="about-title">
-        <h2 id="about-title">О проекте</h2>
-        <p>
-          StoneWall Desktop — лёгкий сканер-антивирус. Проверяет компьютер, когда вы его запустили,
-          показывает находки с объяснениями и ничего не удаляет без вашего подтверждения. Не работает
-          в фоне и не отправляет ваши файлы в сеть.
-        </p>
-      </section>
+      <div id="view-scanner" class="view hidden">
+        <section class="panel" aria-labelledby="scan-title">
+          <h2 id="scan-title" data-i18n="scanTitle">Проверка</h2>
+          <div class="actions">
+            <button id="scanFast" type="button" data-requires-tauri data-i18n="scanFast">Быстрая проверка</button>
+            <button id="scanFull" type="button" data-requires-tauri data-i18n="scanFull">Полная проверка</button>
+            <button id="openReport" type="button" data-requires-tauri data-i18n="openReport">Открыть HTML-отчёт</button>
+          </div>
+          <p id="scan-message" class="hint" role="status">Проверка ещё не запускалась</p>
+
+          <div id="scan-summary" class="summary hidden"></div>
+          <div id="scan-findings" class="findings"></div>
+
+          <details class="log-details">
+            <summary data-i18n="scanLog">Журнал проверки</summary>
+            <pre id="scan-log"></pre>
+          </details>
+        </section>
+
+        <section class="panel" aria-labelledby="actions-title">
+          <h2 id="actions-title" data-i18n="actionsTitle">Действия</h2>
+          <div class="actions">
+            <button id="updateDb" type="button" data-i18n="updateDb">Обновить базы</button>
+            <button id="quarantine" type="button" data-i18n="quarantine">Карантин</button>
+          </div>
+          <p class="hint" data-i18n="futureActions">Эти кнопки подключаются на следующих этапах.</p>
+        </section>
+      </div>
+
+      <div id="view-about" class="view hidden">
+        <section class="panel" aria-labelledby="about-title">
+          <h2 id="about-title" data-i18n="aboutTitle">О проекте</h2>
+          <p data-i18n="aboutText">
+            StoneWall Desktop — лёгкий сканер-антивирус. Проверяет компьютер, когда вы его запустили,
+            показывает находки с объяснениями и ничего не удаляет без вашего подтверждения. Не работает
+            в фоне и не отправляет ваши файлы в сеть.
+          </p>
+        </section>
+      </div>
     </main>
 
     <script type="module" src="./main.js"></script>

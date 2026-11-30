@@ -1,0 +1,164 @@
+use crate::report::{self, ScanResult};
+use crate::setup;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::SystemTime;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanOptions {
+    #[serde(default)]
+    pub fast: bool,
+    #[serde(default)]
+    pub full: bool,
+    #[serde(default)]
+    pub offline: bool,
+    #[serde(default)]
+    pub no_memory: bool,
+    #[serde(default)]
+    pub no_vt: bool,
+    pub vt_limit: Option<u32>,
+}
+
+#[derive(Clone, Serialize)]
+struct LogPayload {
+    level: &'static str,
+    text: String,
+}
+
+fn push_log(log: &Arc<Mutex<Vec<String>>>, app: &AppHandle, level: &'static str, text: String) {
+    if let Ok(mut lines) = log.lock() {
+        lines.push(text.clone());
+        if lines.len() > 300 {
+            lines.remove(0);
+        }
+    }
+    let _ = app.emit("scan://log", LogPayload { level, text });
+}
+
+fn stream_logs<R: BufRead + Send + 'static>(
+    reader: R,
+    level: &'static str,
+    app: AppHandle,
+    log: Arc<Mutex<Vec<String>>>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        for line in reader.lines().flatten() {
+            if !line.trim().is_empty() {
+                push_log(&log, &app, level, line);
+            }
+        }
+    })
+}
+
+fn find_latest_report(reports_dir: &Path, started: SystemTime) -> Option<PathBuf> {
+    let mut reports: Vec<PathBuf> = fs::read_dir(reports_dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().is_some_and(|extension| extension == "json")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("report_"))
+        })
+        .collect();
+    reports.sort();
+    reports
+        .into_iter()
+        .rev()
+        .find(|path| {
+            fs::metadata(path)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified >= started)
+        })
+        .or_else(|| None)
+}
+
+#[tauri::command]
+pub async fn scan(options: ScanOptions, app: AppHandle) -> Result<ScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_blocking(options, app))
+        .await
+        .map_err(|error| format!("Задача проверки прервана: {error}"))?
+}
+
+fn scan_blocking(options: ScanOptions, app: AppHandle) -> Result<ScanResult, String> {
+    let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
+    let scanner_root = setup::scanner_dir();
+    if !scanner_root.join("glassbox_antivirus").join("__main__.py").is_file() {
+        return Err("Локальный сканер не найден в папке scanner/".to_string());
+    }
+    let data_dir = setup::data_dir();
+    let started = SystemTime::now();
+
+    let mut command = setup::new_command(&python.executable);
+    command
+        .current_dir(&scanner_root)
+        .env("PYTHONPATH", &scanner_root)
+        .env("GLASSBOX_HOME", &data_dir)
+        .env("PYTHONIOENCODING", "utf-8")
+        .args(["-m", "glassbox_antivirus", "scan", "--no-open"]);
+
+    if options.fast {
+        command.arg("--fast");
+    }
+    if options.full {
+        command.arg("--full");
+    }
+    if options.offline {
+        command.arg("--offline");
+    }
+    if options.no_memory {
+        command.arg("--no-memory");
+    }
+    if options.no_vt {
+        command.arg("--no-vt");
+    }
+    if let Some(limit) = options.vt_limit {
+        command.args(["--vt-limit", &limit.to_string()]);
+    }
+
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Не удалось запустить сканер: {error}"))?;
+    let stdout = child.stdout.take().ok_or("Нет вывода сканера")?;
+    let stderr = child.stderr.take().ok_or("Нет вывода ошибок сканера")?;
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let handles = vec![
+        stream_logs(BufReader::new(stdout), "info", app.clone(), log.clone()),
+        stream_logs(BufReader::new(stderr), "error", app.clone(), log.clone()),
+    ];
+
+    let status = child
+        .wait()
+        .map_err(|error| format!("Сканер завершился с ошибкой: {error}"))?;
+    for handle in handles {
+        let _ = handle.join();
+    }
+
+    let exit_code = status.code().unwrap_or(-1);
+    let log_tail = log.lock().map(|lines| lines.clone()).unwrap_or_default();
+
+    let reports_dir = data_dir.join("reports");
+    let json_path = find_latest_report(&reports_dir, started).ok_or_else(|| {
+        let tail = log_tail.last().cloned().unwrap_or_default();
+        format!("Сканер не создал отчёт. {tail}")
+    })?;
+    let text = fs::read_to_string(&json_path)
+        .map_err(|error| format!("Не удалось прочитать отчёт: {error}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("Отчёт повреждён: {error}"))?;
+
+    Ok(report::parse_report(&value, &json_path, exit_code, log_tail))
+}

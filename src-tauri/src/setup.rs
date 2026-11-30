@@ -23,7 +23,7 @@ pub struct PythonInstall {
     pub source: String,
 }
 
-fn new_command(exe: impl AsRef<OsStr>) -> Command {
+pub(crate) fn new_command(exe: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(exe);
     command.creation_flags(CREATE_NO_WINDOW);
     command

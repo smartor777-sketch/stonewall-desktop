@@ -1,7 +1,14 @@
 import { logger } from './utils/logger.js';
+import { messages as ruMessages, statusValues as ruStatusValues } from './locales/ru.js';
+import { messages as enMessages, statusValues as enStatusValues } from './locales/en.js';
+
+const STONEWALL_LOCALES = Object.freeze({
+  ru: { messages: ruMessages, statusValues: ruStatusValues },
+  en: { messages: enMessages, statusValues: enStatusValues },
+});
 
 const STONEWALL_DEMO_STATUS = Object.freeze({
-  appVersion: '0.1.0',
+  appVersion: '0.2.0',
   pythonInstalled: false,
   pythonVersion: '—',
   pythonPath: '—',
@@ -12,12 +19,49 @@ const STONEWALL_DEMO_STATUS = Object.freeze({
   basesDate: '—',
 });
 
-const STONEWALL_ACTIONS = Object.freeze({
-  scanFast: 'Быстрая проверка',
-  scanFull: 'Полная проверка',
+const STONEWALL_FUTURE_ACTIONS = Object.freeze({
   updateDb: 'Обновить базы',
   quarantine: 'Карантин',
 });
+
+const STONEWALL_SCAN_BUTTONS = Object.freeze(['scanFast', 'scanFull']);
+const STONEWALL_VIEWS = Object.freeze(['status', 'scanner', 'about']);
+const STONEWALL_LOG_LIMIT = 300;
+const STONEWALL_VT_PREFIX = 'https://www.virustotal.com/';
+
+let stonewallLocale = localStorage.getItem('stonewall-locale') === 'en' ? 'en' : 'ru';
+let stonewallTheme = localStorage.getItem('stonewall-theme') === 'light' ? 'light' : 'dark';
+let stonewallLogLines = [];
+let stonewallHtmlPath = '';
+let stonewallBusy = false;
+let stonewallLastStatus = null;
+let stonewallLastResult = null;
+
+document.documentElement.dataset.theme = stonewallTheme;
+
+function t(key) {
+  return STONEWALL_LOCALES[stonewallLocale].messages[key] ?? key;
+}
+
+function localizeValue(text) {
+  if (!text) {
+    return '';
+  }
+  if (stonewallLocale === 'ru') {
+    return text;
+  }
+  const dictionary = STONEWALL_LOCALES.en.statusValues;
+  if (dictionary[text]) {
+    return dictionary[text];
+  }
+  return String(text)
+    .replace(' и ', ' and ')
+    .replace(/обновлены (\d{2}\.\d{2}\.\d{4})/, 'updated $1')
+    .replace(': есть', ': yes')
+    .replace(': нет', ': no')
+    .replace(/ есть/g, ' yes')
+    .replace(/ нет/g, ' no');
+}
 
 function hasTauriBridge() {
   return typeof window !== 'undefined' && Boolean(window.__TAURI__?.core?.invoke);
@@ -29,6 +73,16 @@ function formatError(error) {
 
 async function invokeCommand(command, args = {}) {
   return window.__TAURI__.core.invoke(command, args);
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[char]);
 }
 
 async function loadStatus() {
@@ -52,22 +106,124 @@ function setText(id, value) {
 }
 
 function renderStatus(status) {
+  stonewallLastStatus = status;
   setText('app-version', status.appVersion ?? '—');
-  setText('python-version', status.pythonInstalled ? status.pythonVersion : 'не найден');
+  setText('python-version', status.pythonInstalled ? status.pythonVersion : localizeValue(t('notFound')));
   setText('python-path', status.pythonPath ?? '—');
-  setText('scanner-status', status.scannerInstalled ? 'установлен' : 'не установлен');
+  setText('scanner-status', status.scannerInstalled ? t('installed') : t('notInstalled'));
   setText('scanner-version', status.scannerVersion ?? '—');
   setText('data-dir', status.dataDir ?? '—');
-  setText('keys-status', status.keysStatus ?? '—');
-  setText('bases-date', status.basesDate ?? '—');
+  setText('keys-status', localizeValue(status.keysStatus ?? '—'));
+  setText('bases-date', localizeValue(status.basesDate ?? '—'));
 }
 
 function showSetupMessage(text, isError) {
   const element = document.getElementById('setup-message');
   if (element) {
-    element.textContent = text;
+    element.textContent = localizeValue(text);
     element.classList.toggle('is-error', Boolean(isError));
   }
+}
+
+function showScanMessage(text, levelName) {
+  const element = document.getElementById('scan-message');
+  if (element) {
+    element.textContent = localizeValue(text);
+    element.dataset.level = levelName ?? '';
+  }
+}
+
+function renderLog() {
+  const element = document.getElementById('scan-log');
+  if (element) {
+    element.textContent = stonewallLogLines.join('\n');
+  }
+}
+
+function setScanBusy(busy) {
+  stonewallBusy = busy;
+  for (const id of STONEWALL_SCAN_BUTTONS) {
+    const button = document.getElementById(id);
+    if (button) {
+      button.disabled = busy || !hasTauriBridge();
+    }
+  }
+}
+
+function renderFindings(findings) {
+  const container = document.getElementById('scan-findings');
+  if (!container) {
+    return;
+  }
+  if (!findings.length) {
+    container.innerHTML = `<p class="hint">${escapeHtml(t('noFindings'))}</p>`;
+    return;
+  }
+  container.innerHTML = findings
+    .map((finding) => {
+      const reasons = (finding.reasons ?? [])
+        .map(
+          (reason) =>
+            `<li><span class="reason-score">+${escapeHtml(reason.score)}</span> ${escapeHtml(reason.text)}</li>`,
+        )
+        .join('');
+      const vtLink = (finding.virusTotalUrl ?? '').startsWith(STONEWALL_VT_PREFIX)
+        ? `<a href="${escapeHtml(finding.virusTotalUrl)}" target="_blank" rel="noreferrer">VirusTotal</a>`
+        : '';
+      return `
+        <article class="card ${escapeHtml(finding.level)}">
+          <div class="card-head">
+            <strong>${escapeHtml(finding.path)}</strong>
+            <span class="score">${escapeHtml(finding.score)}</span>
+          </div>
+          <ul class="reasons">${reasons}</ul>
+          <p class="hint">${escapeHtml(finding.context)}${finding.signature ? ` · ${escapeHtml(t('signature'))}: ${escapeHtml(finding.signature)}` : ''} ${vtLink}</p>
+        </article>`;
+    })
+    .join('');
+}
+
+function renderSummary(result) {
+  const element = document.getElementById('scan-summary');
+  if (!element) {
+    return;
+  }
+  const counts = result.counts ?? {};
+  const stats = result.stats ?? {};
+  element.classList.remove('hidden');
+  element.innerHTML = `
+    <div class="tile danger"><b>${escapeHtml(counts.danger ?? 0)}</b><span>${escapeHtml(t('danger'))}</span></div>
+    <div class="tile warn"><b>${escapeHtml(counts.warn ?? 0)}</b><span>${escapeHtml(t('warn'))}</span></div>
+    <div class="tile info"><b>${escapeHtml(counts.info ?? 0)}</b><span>${escapeHtml(t('info'))}</span></div>
+    <div class="tile"><b>${escapeHtml(stats.filesScanned ?? 0)}</b><span>${escapeHtml(t('filesScanned'))}</span></div>
+    <div class="tile"><b>${escapeHtml(stats.procMemScanned ?? 0)}</b><span>${escapeHtml(t('procMem'))}</span></div>
+    <div class="tile"><b>${escapeHtml(stats.vtChecked ?? 0)}</b><span>${escapeHtml(t('vtChecks'))}</span></div>`;
+
+  const notes = result.notes ?? [];
+  element.insertAdjacentHTML(
+    'beforeend',
+    notes.length ? notes.map((note) => `<p class="note">${escapeHtml(note)}</p>`).join('') : '',
+  );
+}
+
+function renderResult(result) {
+  stonewallLastResult = result;
+  stonewallHtmlPath = result.htmlPath ?? '';
+  const openReport = document.getElementById('openReport');
+  if (openReport) {
+    openReport.disabled = !stonewallHtmlPath;
+  }
+  stonewallLogLines = Array.isArray(result.logTail) ? [...result.logTail] : stonewallLogLines;
+  renderLog();
+  renderSummary(result);
+  renderFindings(result.findings ?? []);
+
+  const labels = {
+    ok: t('scanOk'),
+    warn: t('scanWarn'),
+    danger: t('scanDanger'),
+  };
+  showScanMessage(labels[result.status] ?? t('scanOk'), result.status);
 }
 
 async function refreshStatus() {
@@ -76,33 +232,140 @@ async function refreshStatus() {
   return status;
 }
 
+async function runScan(options) {
+  if (stonewallBusy) {
+    return;
+  }
+  if (!hasTauriBridge()) {
+    showScanMessage(t('scanOnlyInApp'), 'warn');
+    return;
+  }
+
+  stonewallLogLines = [];
+  renderLog();
+  document.getElementById('scan-summary')?.classList.add('hidden');
+  const findings = document.getElementById('scan-findings');
+  if (findings) {
+    findings.innerHTML = '';
+  }
+  setScanBusy(true);
+  showScanMessage(t('scanRunning'), 'info');
+
+  try {
+    const result = await invokeCommand('scan', { options });
+    renderResult(result);
+    logger.info('scan', `Scan finished with status ${result.status}`);
+    await refreshStatus();
+  } catch (error) {
+    logger.error('scan', `Scan failed: ${formatError(error)}`);
+    showScanMessage(formatError(error), 'danger');
+    stonewallLogLines.push(`[error] ${formatError(error)}`);
+    renderLog();
+  } finally {
+    setScanBusy(false);
+  }
+}
+
+function listenScanLogs() {
+  if (!hasTauriBridge() || !window.__TAURI__.event?.listen) {
+    return;
+  }
+  window.__TAURI__.event
+    .listen('scan://log', (event) => {
+      const text = event.payload?.text ?? String(event.payload ?? '');
+      if (!text) {
+        return;
+      }
+      stonewallLogLines.push(text);
+      if (stonewallLogLines.length > STONEWALL_LOG_LIMIT) {
+        stonewallLogLines.shift();
+      }
+      renderLog();
+    })
+    .catch((error) => logger.error('scan', `Failed to listen logs: ${formatError(error)}`));
+}
+
+function switchView(viewName) {
+  for (const name of STONEWALL_VIEWS) {
+    document.getElementById(`view-${name}`)?.classList.toggle('hidden', name !== viewName);
+    const tab = document.getElementById(`tab${name.charAt(0).toUpperCase()}${name.slice(1)}`);
+    tab?.classList.toggle('active', name === viewName);
+  }
+}
+
+function setupTabs() {
+  document.querySelectorAll('.tab').forEach((button) => {
+    button.addEventListener('click', () => switchView(button.dataset.view));
+  });
+}
+
+function applyTranslations() {
+  document.documentElement.lang = stonewallLocale;
+  document.documentElement.dataset.theme = stonewallTheme;
+  document.querySelectorAll('[data-i18n]').forEach((element) => {
+    element.textContent = t(element.dataset.i18n);
+  });
+  setText('langToggle', stonewallLocale === 'ru' ? 'EN' : 'RU');
+  setText('themeToggle', stonewallTheme === 'dark' ? t('themeToLight') : t('themeToDark'));
+  renderBridge();
+
+  if (stonewallLastStatus) {
+    renderStatus(stonewallLastStatus);
+  }
+  if (stonewallLastResult) {
+    renderSummary(stonewallLastResult);
+    renderFindings(stonewallLastResult.findings ?? []);
+    const labels = { ok: t('scanOk'), warn: t('scanWarn'), danger: t('scanDanger') };
+    showScanMessage(labels[stonewallLastResult.status] ?? t('scanOk'), stonewallLastResult.status);
+  }
+}
+
+function setupTranslationsHandlers() {
+  document.getElementById('langToggle')?.addEventListener('click', () => {
+    stonewallLocale = stonewallLocale === 'ru' ? 'en' : 'ru';
+    localStorage.setItem('stonewall-locale', stonewallLocale);
+    applyTranslations();
+    logger.info('i18n', `Locale switched to ${stonewallLocale}`);
+  });
+  document.getElementById('themeToggle')?.addEventListener('click', () => {
+    stonewallTheme = stonewallTheme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('stonewall-theme', stonewallTheme);
+    applyTranslations();
+    logger.info('theme', `Theme switched to ${stonewallTheme}`);
+  });
+}
+
 function renderBridge() {
   const bridge = hasTauriBridge();
-  setText('bridge-badge', bridge ? 'Tauri-мост активен' : 'демо-режим (без Tauri)');
+  setText('bridge-badge', bridge ? t('bridgeActive') : localizeValue(t('bridgeDemo')));
   document.getElementById('bridge-badge')?.classList.toggle('is-demo', !bridge);
 
-  for (const id of Object.keys(STONEWALL_ACTIONS)) {
+  for (const id of Object.keys(STONEWALL_FUTURE_ACTIONS)) {
     const button = document.getElementById(id);
     if (button) {
       button.disabled = true;
-      button.title = 'Будет подключено на этапе 3+';
+      button.title = t('futureActions');
     }
   }
 
   document.querySelectorAll('[data-requires-tauri]').forEach((button) => {
     button.disabled = !bridge;
   });
+  const openReport = document.getElementById('openReport');
+  if (openReport) {
+    openReport.disabled = !bridge || !stonewallHtmlPath;
+  }
   if (!bridge) {
-    showSetupMessage('Настройка доступна в запущенном приложении', false);
+    showSetupMessage(t('setupOnlyInApp'), false);
   }
 }
 
 function setupHandlers() {
   document.getElementById('installScanner')?.addEventListener('click', async () => {
-    showSetupMessage('Устанавливаем сканер…', false);
+    showSetupMessage(t('setupBusy'), false);
     try {
       const message = await invokeCommand('install_scanner');
-      logger.info('setup', 'Scanner installed');
+      logger.info('setup', 'Scanner dependencies installed');
       showSetupMessage(message, false);
       await refreshStatus();
     } catch (error) {
@@ -114,7 +377,7 @@ function setupHandlers() {
   document.getElementById('refreshStatus')?.addEventListener('click', async () => {
     try {
       await refreshStatus();
-      showSetupMessage('Статус обновлён', false);
+      showSetupMessage(t('setupRefresh'), false);
     } catch (error) {
       showSetupMessage(formatError(error), true);
     }
@@ -123,16 +386,40 @@ function setupHandlers() {
   document.getElementById('openPython')?.addEventListener('click', async () => {
     try {
       await invokeCommand('open_python_download');
-      showSetupMessage('Открыта страница загрузки Python', false);
+      showSetupMessage(t('setupPythonPage'), false);
     } catch (error) {
       logger.error('setup', `Failed to open Python page: ${formatError(error)}`);
       showSetupMessage(formatError(error), true);
     }
   });
+
+  document.getElementById('scanFast')?.addEventListener('click', () => {
+    runScan({ fast: true });
+  });
+  document.getElementById('scanFull')?.addEventListener('click', () => {
+    runScan({ full: true });
+  });
+  document.getElementById('openReport')?.addEventListener('click', async () => {
+    if (!stonewallHtmlPath) {
+      return;
+    }
+    try {
+      await invokeCommand('open_report', { path: stonewallHtmlPath });
+    } catch (error) {
+      showScanMessage(formatError(error), 'danger');
+    }
+  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  applyTranslations();
+  showSetupMessage(t('setupIdle'), false);
+  showScanMessage(t('scanIdle'), '');
+  switchView('status');
+  setupTabs();
+  setupTranslationsHandlers();
   renderBridge();
+  listenScanLogs();
   setupHandlers();
   refreshStatus().catch((error) => {
     logger.error('status', `Unexpected failure: ${formatError(error)}`);
