@@ -173,7 +173,7 @@ body {
   color: var(--muted);
   font-size: 14px;
   cursor: pointer;
-  transform: translateY(-2px);
+  transform: translateY(-5px);
 }
 
 .modal-overlay {
