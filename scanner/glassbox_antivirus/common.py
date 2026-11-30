@@ -30,7 +30,7 @@ def default_data_dir():
     return os.path.join(base, DATA_DIR_NAME)
 
 
-# Если пользователь выбрал свою папку (glassbox config --home), путь к ней
+# Если пользователь выбрал свою папку, путь к ней
 # хранится в этом маленьком файле внутри папки по умолчанию.
 HOME_POINTER_FILE = os.path.join(default_data_dir(), "home.txt")
 

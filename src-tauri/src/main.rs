@@ -21,6 +21,8 @@ struct ScannerStatus {
     scanner_version: String,
     data_dir: String,
     keys_status: String,
+    has_virus_total_key: bool,
+    has_abusech_key: bool,
     bases_date: String,
 }
 
@@ -33,6 +35,7 @@ fn scanner_status() -> ScannerStatus {
         .map(|version| format!("{version} (локально)"))
         .unwrap_or_else(|| "—".to_string());
     let data_dir = setup::data_dir();
+    let (has_virus_total_key, has_abusech_key) = setup::keys_presence(&data_dir);
 
     ScannerStatus {
         app_version: env!("CARGO_PKG_VERSION"),
@@ -49,6 +52,8 @@ fn scanner_status() -> ScannerStatus {
         scanner_version,
         data_dir: data_dir.to_string_lossy().into_owned(),
         keys_status: setup::keys_status(&data_dir),
+        has_virus_total_key,
+        has_abusech_key,
         bases_date: setup::bases_status(&data_dir),
     }
 }
@@ -61,6 +66,11 @@ async fn install_scanner() -> Result<String, String> {
     })
     .await
     .map_err(|error| format!("Задача установки прервана: {error}"))?
+}
+
+#[tauri::command]
+fn save_key(field: String, value: String) -> Result<(), String> {
+    setup::save_key(&field, &value)
 }
 
 #[tauri::command]
@@ -95,13 +105,18 @@ fn open_report(path: String) -> Result<(), String> {
 }
 
 fn main() {
+    let scan_control = std::sync::Arc::new(scan::ScanControl::default());
     tauri::Builder::default()
+        .manage(scan_control)
         .invoke_handler(tauri::generate_handler![
             scanner_status,
             install_scanner,
             open_python_download,
             open_report,
-            scan::scan
+            save_key,
+            scan::scan,
+            scan::cancel_scan,
+            scan::update_db
         ])
         .run(tauri::generate_context!())
         .expect("error while running StoneWall Desktop");

@@ -203,15 +203,16 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("stonewall-desktop"))
 }
 
-pub fn keys_status(data_dir: &Path) -> String {
+/// Какие ключи уже заданы.
+pub fn keys_presence(data_dir: &Path) -> (bool, bool) {
     let config_path = data_dir.join("config.json");
     let text = match fs::read_to_string(config_path) {
         Ok(text) => text,
-        Err(_) => return "не настроены".to_string(),
+        Err(_) => return (false, false),
     };
     let config: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
-        Err(_) => return "ошибка конфигурации".to_string(),
+        Err(_) => return (false, false),
     };
 
     let has_vt = config
@@ -222,13 +223,52 @@ pub fn keys_status(data_dir: &Path) -> String {
         .get("abusech_auth_key")
         .and_then(|value| value.as_str())
         .is_some_and(|key| !key.is_empty());
+    (has_vt, has_abuse)
+}
 
+pub fn keys_status(data_dir: &Path) -> String {
+    let (has_vt, has_abuse) = keys_presence(data_dir);
     match (has_vt, has_abuse) {
         (true, true) => "VirusTotal и abuse.ch: есть".to_string(),
         (true, false) => "VirusTotal: есть, abuse.ch: нет".to_string(),
         (false, true) => "abuse.ch: есть, VirusTotal: нет".to_string(),
         (false, false) => "не настроены".to_string(),
     }
+}
+
+/// Атомарно добавляет/обновляет ключ в config.json. Значение нигде не логируется.
+pub fn save_key(field: &str, value: &str) -> Result<(), String> {
+    if field != "vt_api_key" && field != "abusech_auth_key" {
+        return Err("Неизвестное поле ключа".to_string());
+    }
+
+    let dir = data_dir();
+    fs::create_dir_all(&dir).map_err(|error| format!("Не удалось создать папку данных: {error}"))?;
+    let path = dir.join("config.json");
+
+    let mut config: serde_json::Value = if path.exists() {
+        let text = fs::read_to_string(&path).map_err(|error| format!("Не удалось прочитать настройки: {error}"))?;
+        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+    if !config.is_object() {
+        config = serde_json::json!({});
+    }
+
+    let object = config.as_object_mut().ok_or("Некорректный config.json")?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        object.remove(field);
+    } else {
+        object.insert(field.to_string(), serde_json::Value::String(trimmed.to_string()));
+    }
+
+    let pretty = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
+    let temp_path = dir.join("config.json.tmp");
+    fs::write(&temp_path, pretty).map_err(|error| format!("Не удалось записать настройки: {error}"))?;
+    fs::rename(&temp_path, &path).map_err(|error| format!("Не удалось сохранить настройки: {error}"))?;
+    Ok(())
 }
 
 pub fn bases_status(data_dir: &Path) -> String {

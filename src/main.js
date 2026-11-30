@@ -8,7 +8,7 @@ const STONEWALL_LOCALES = Object.freeze({
 });
 
 const STONEWALL_DEMO_STATUS = Object.freeze({
-  appVersion: '0.2.0',
+  appVersion: '0.3.0',
   pythonInstalled: false,
   pythonVersion: '—',
   pythonPath: '—',
@@ -16,11 +16,12 @@ const STONEWALL_DEMO_STATUS = Object.freeze({
   scannerVersion: '—',
   dataDir: '—',
   keysStatus: '—',
+  hasVirusTotalKey: false,
+  hasAbusechKey: false,
   basesDate: '—',
 });
 
 const STONEWALL_FUTURE_ACTIONS = Object.freeze({
-  updateDb: 'Обновить базы',
   quarantine: 'Карантин',
 });
 
@@ -115,6 +116,12 @@ function renderStatus(status) {
   setText('data-dir', status.dataDir ?? '—');
   setText('keys-status', localizeValue(status.keysStatus ?? '—'));
   setText('bases-date', localizeValue(status.basesDate ?? '—'));
+  renderKeyPrompts(status);
+}
+
+function renderKeyPrompts(status) {
+  document.getElementById('vtKeyBlock')?.classList.toggle('hidden', Boolean(status.hasVirusTotalKey));
+  document.getElementById('abuseKeyBlock')?.classList.toggle('hidden', Boolean(status.hasAbusechKey));
 }
 
 function showSetupMessage(text, isError) {
@@ -148,6 +155,7 @@ function setScanBusy(busy) {
       button.disabled = busy || !hasTauriBridge();
     }
   }
+  document.getElementById('cancelScan')?.classList.toggle('hidden', !busy);
 }
 
 function renderFindings(findings) {
@@ -227,13 +235,18 @@ function renderResult(result) {
   }
   stonewallLogLines = Array.isArray(result.logTail) ? [...result.logTail] : stonewallLogLines;
   renderLog();
-  renderSummary(result);
+  if (result.status !== 'cancelled') {
+    renderSummary(result);
+  } else {
+    document.getElementById('scan-summary')?.classList.add('hidden');
+  }
   renderFindings(result.findings ?? []);
 
   const labels = {
     ok: t('scanOk'),
     warn: t('scanWarn'),
     danger: t('scanDanger'),
+    cancelled: t('scanCancelled'),
   };
   showScanMessage(labels[result.status] ?? t('scanOk'), result.status);
 }
@@ -329,7 +342,7 @@ function applyTranslations() {
   if (stonewallLastResult) {
     renderSummary(stonewallLastResult);
     renderFindings(stonewallLastResult.findings ?? []);
-    const labels = { ok: t('scanOk'), warn: t('scanWarn'), danger: t('scanDanger') };
+    const labels = { ok: t('scanOk'), warn: t('scanWarn'), danger: t('scanDanger'), cancelled: t('scanCancelled') };
     showScanMessage(labels[stonewallLastResult.status] ?? t('scanOk'), stonewallLastResult.status);
   }
 }
@@ -426,6 +439,31 @@ function setupHandlers() {
     document.getElementById('scan-results')?.classList.toggle('hidden');
   });
 
+  document.getElementById('saveVtKey')?.addEventListener('click', () => saveKey('vt_api_key', 'vtKeyInput', 'keySaved'));
+  document.getElementById('saveAbusechKey')?.addEventListener('click', () => saveKey('abusech_auth_key', 'abuseKeyInput', 'keySaved'));
+
+  document.getElementById('updateDb')?.addEventListener('click', async () => {
+    showScanMessage(t('updateDbBusy'), 'info');
+    try {
+      const message = await invokeCommand('update_db');
+      showScanMessage(localizeValue(message), 'ok');
+      await refreshStatus();
+    } catch (error) {
+      logger.error('update', `Database update failed: ${formatError(error)}`);
+      showScanMessage(formatError(error), 'danger');
+    }
+  });
+
+  document.getElementById('cancelScan')?.addEventListener('click', async () => {
+    showScanMessage(t('scanCancelling'), 'warn');
+    try {
+      await invokeCommand('cancel_scan');
+    } catch (error) {
+      logger.error('scan', `Cancel failed: ${formatError(error)}`);
+      showScanMessage(formatError(error), 'danger');
+    }
+  });
+
   document.getElementById('scanFast')?.addEventListener('click', () => {
     runScan({ fast: true });
   });
@@ -442,6 +480,22 @@ function setupHandlers() {
       showScanMessage(formatError(error), 'danger');
     }
   });
+}
+
+async function saveKey(field, inputId, messageKey) {
+  const input = document.getElementById(inputId);
+  const value = input?.value ?? '';
+  try {
+    await invokeCommand('save_key', { field, value });
+    if (input) {
+      input.value = '';
+    }
+    await refreshStatus();
+    showSetupMessage(t(messageKey), false);
+  } catch (error) {
+    logger.error('setup', `Save key failed: ${formatError(error)}`);
+    showSetupMessage(formatError(error), true);
+  }
 }
 
 document.addEventListener('DOMContentLoaded', () => {

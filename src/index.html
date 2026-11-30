@@ -65,6 +65,23 @@
             <button id="openPython" type="button" data-requires-tauri data-i18n="openPython">Скачать Python</button>
           </div>
           <p id="setup-message" class="hint" role="status">—</p>
+
+          <div id="keySetup" class="key-setup">
+            <div id="vtKeyBlock" class="key-block hidden">
+              <label for="vtKeyInput" data-i18n="vtKeyPrompt">Нет ключа VirusTotal. Введите его, чтобы проверять файлы онлайн.</label>
+              <div class="key-row">
+                <input id="vtKeyInput" type="password" autocomplete="off" spellcheck="false" />
+                <button id="saveVtKey" type="button" data-requires-tauri data-i18n="saveVtKey">Сохранить ключ VirusTotal</button>
+              </div>
+            </div>
+            <div id="abuseKeyBlock" class="key-block hidden">
+              <label for="abuseKeyInput" data-i18n="abusechKeyPrompt">Нет ключа abuse.ch. Введите его, чтобы обновлять базу хешей MalwareBazaar.</label>
+              <div class="key-row">
+                <input id="abuseKeyInput" type="password" autocomplete="off" spellcheck="false" />
+                <button id="saveAbusechKey" type="button" data-requires-tauri data-i18n="saveAbusechKey">Сохранить ключ abuse.ch</button>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
 
@@ -77,6 +94,7 @@
           <div class="actions">
             <button id="scanFast" type="button" data-requires-tauri data-i18n="scanFast">Быстрая проверка</button>
             <button id="scanFull" type="button" data-requires-tauri data-i18n="scanFull">Полная проверка</button>
+            <button id="cancelScan" type="button" class="hidden" data-i18n="cancelScan">Отмена проверки</button>
             <button id="openReport" type="button" data-requires-tauri data-i18n="openReport">Открыть HTML-отчёт</button>
           </div>
           <p id="scan-message" class="hint" role="status">Проверка ещё не запускалась</p>
@@ -105,7 +123,7 @@
         <section class="panel" aria-labelledby="actions-title">
           <h2 id="actions-title" data-i18n="actionsTitle">Действия</h2>
           <div class="actions">
-            <button id="updateDb" type="button" data-i18n="updateDb">Обновить базы</button>
+            <button id="updateDb" type="button" data-requires-tauri data-i18n="updateDb">Обновить базы</button>
             <button id="quarantine" type="button" data-i18n="quarantine">Карантин</button>
           </div>
           <p class="hint" data-i18n="futureActions">Эти кнопки подключаются на следующих этапах.</p>

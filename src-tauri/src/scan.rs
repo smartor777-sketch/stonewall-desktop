@@ -1,4 +1,4 @@
-use crate::report::{self, ScanResult};
+use crate::report::{self, ScanCounts, ScanResult, ScanStats};
 use crate::setup;
 
 use serde::{Deserialize, Serialize};
@@ -8,9 +8,16 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::SystemTime;
+
+#[derive(Default)]
+pub struct ScanControl {
+    child_pid: Mutex<Option<u32>>,
+    cancelled: AtomicBool,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,17 +87,59 @@ fn find_latest_report(reports_dir: &Path, started: SystemTime) -> Option<PathBuf
                 .and_then(|metadata| metadata.modified())
                 .is_ok_and(|modified| modified >= started)
         })
-        .or_else(|| None)
+}
+
+fn cancelled_result(log_tail: Vec<String>) -> ScanResult {
+    ScanResult {
+        exit_code: -1,
+        status: "cancelled".to_string(),
+        html_path: String::new(),
+        json_path: String::new(),
+        counts: ScanCounts::default(),
+        stats: ScanStats::default(),
+        notes: vec!["Проверка прервана пользователем.".to_string()],
+        findings: Vec::new(),
+        log_tail,
+    }
 }
 
 #[tauri::command]
-pub async fn scan(options: ScanOptions, app: AppHandle) -> Result<ScanResult, String> {
-    tauri::async_runtime::spawn_blocking(move || scan_blocking(options, app))
+pub async fn scan(
+    options: ScanOptions,
+    app: AppHandle,
+    control: tauri::State<'_, Arc<ScanControl>>,
+) -> Result<ScanResult, String> {
+    let control = control.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || scan_blocking(options, app, control))
         .await
         .map_err(|error| format!("Задача проверки прервана: {error}"))?
 }
 
-fn scan_blocking(options: ScanOptions, app: AppHandle) -> Result<ScanResult, String> {
+#[tauri::command]
+pub fn cancel_scan(control: tauri::State<'_, Arc<ScanControl>>) -> Result<(), String> {
+    control.cancelled.store(true, Ordering::SeqCst);
+    let pid = control
+        .child_pid
+        .lock()
+        .map_err(|_| "Не удалось получить процесс проверки".to_string())?
+        .take();
+    if let Some(pid) = pid {
+        kill_process_tree(pid);
+    }
+    Ok(())
+}
+
+fn kill_process_tree(pid: u32) {
+    let mut command = setup::new_command("taskkill");
+    command.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    let _ = command.output();
+}
+
+fn scan_blocking(
+    options: ScanOptions,
+    app: AppHandle,
+    control: Arc<ScanControl>,
+) -> Result<ScanResult, String> {
     let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
     let scanner_root = setup::scanner_dir();
     if !scanner_root.join("glassbox_antivirus").join("__main__.py").is_file() {
@@ -98,6 +147,11 @@ fn scan_blocking(options: ScanOptions, app: AppHandle) -> Result<ScanResult, Str
     }
     let data_dir = setup::data_dir();
     let started = SystemTime::now();
+
+    control.cancelled.store(false, Ordering::SeqCst);
+    if let Ok(mut slot) = control.child_pid.lock() {
+        *slot = None;
+    }
 
     let mut command = setup::new_command(&python.executable);
     command
@@ -131,11 +185,16 @@ fn scan_blocking(options: ScanOptions, app: AppHandle) -> Result<ScanResult, Str
     let mut child = command
         .spawn()
         .map_err(|error| format!("Не удалось запустить сканер: {error}"))?;
+
+    if let Ok(mut slot) = control.child_pid.lock() {
+        *slot = Some(child.id());
+    }
+
     let stdout = child.stdout.take().ok_or("Нет вывода сканера")?;
     let stderr = child.stderr.take().ok_or("Нет вывода ошибок сканера")?;
 
     let log = Arc::new(Mutex::new(Vec::new()));
-    let handles = vec![
+    let mut handles = vec![
         stream_logs(BufReader::new(stdout), "info", app.clone(), log.clone()),
         stream_logs(BufReader::new(stderr), "error", app.clone(), log.clone()),
     ];
@@ -143,12 +202,27 @@ fn scan_blocking(options: ScanOptions, app: AppHandle) -> Result<ScanResult, Str
     let status = child
         .wait()
         .map_err(|error| format!("Сканер завершился с ошибкой: {error}"))?;
-    for handle in handles {
+
+    if let Ok(mut slot) = control.child_pid.lock() {
+        *slot = None;
+    }
+    for handle in handles.drain(..) {
         let _ = handle.join();
     }
 
-    let exit_code = status.code().unwrap_or(-1);
     let log_tail = log.lock().map(|lines| lines.clone()).unwrap_or_default();
+
+    if control.cancelled.load(Ordering::SeqCst) {
+        push_log(
+            &log,
+            &app,
+            "warn",
+            "Проверка прервана пользователем.".to_string(),
+        );
+        return Ok(cancelled_result(log_tail));
+    }
+
+    let exit_code = status.code().unwrap_or(-1);
 
     let reports_dir = data_dir.join("reports");
     let json_path = find_latest_report(&reports_dir, started).ok_or_else(|| {
@@ -161,4 +235,54 @@ fn scan_blocking(options: ScanOptions, app: AppHandle) -> Result<ScanResult, Str
         serde_json::from_str(&text).map_err(|error| format!("Отчёт повреждён: {error}"))?;
 
     Ok(report::parse_report(&value, &json_path, exit_code, log_tail))
+}
+
+#[tauri::command]
+pub async fn update_db(app: AppHandle) -> Result<String, String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || update_db_blocking(app))
+        .await
+        .map_err(|error| format!("Задача обновления прервана: {error}"))?
+}
+
+fn update_db_blocking(app: AppHandle) -> Result<String, String> {
+    let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
+    let scanner_root = setup::scanner_dir();
+    let data_dir = setup::data_dir();
+
+    let _ = app.emit(
+        "scan://log",
+        LogPayload {
+            level: "info",
+            text: "Обновляю базы…".to_string(),
+        },
+    );
+
+    let output = setup::new_command(&python.executable)
+        .current_dir(&scanner_root)
+        .env("PYTHONPATH", &scanner_root)
+        .env("GLASSBOX_HOME", &data_dir)
+        .env("PYTHONIOENCODING", "utf-8")
+        .args(["-m", "glassbox_antivirus", "update"])
+        .output()
+        .map_err(|error| format!("Не удалось запустить обновление баз: {error}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = if stderr.is_empty() { stdout.clone() } else { stderr.clone() };
+    let detail_tail: String = detail.chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
+
+    let _ = app.emit(
+        "scan://log",
+        LogPayload {
+            level: "info",
+            text: detail.chars().take(500).collect::<String>(),
+        },
+    );
+
+    if output.status.success() {
+        Ok("Базы обновлены".to_string())
+    } else {
+        Err(format!("Обновление баз завершилось с ошибкой: {detail_tail}"))
+    }
 }

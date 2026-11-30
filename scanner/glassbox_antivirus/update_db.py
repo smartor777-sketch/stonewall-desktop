@@ -3,7 +3,7 @@
 
   * Хеши известных вредоносов — MalwareBazaar (abuse.ch). Нужен бесплатный ключ
     с https://auth.abuse.ch/ — укажите его в config.json («abusech_auth_key»),
-    путь к файлу показывает команда «glassbox config».
+    путь к файлу показывает StoneWall Desktop.
     Полную выгрузку abuse.ch просит скачивать не чаще раза в час.
   * Правила YARA — сборка YARA Forge (core / extended / full).
 """
