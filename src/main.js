@@ -360,6 +360,21 @@ function renderBridge() {
   }
 }
 
+function setupScanInfoHandlers() {
+  const overlay = document.getElementById('scanInfoOverlay');
+  document.getElementById('infoScan')?.addEventListener('click', () => {
+    overlay?.classList.add('open');
+  });
+  document.getElementById('scanInfoClose')?.addEventListener('click', () => {
+    overlay?.classList.remove('open');
+  });
+  overlay?.addEventListener('click', (event) => {
+    if (event.target === overlay) {
+      overlay.classList.remove('open');
+    }
+  });
+}
+
 function setupHandlers() {
   document.getElementById('installScanner')?.addEventListener('click', async () => {
     showSetupMessage(t('setupBusy'), false);
@@ -418,6 +433,7 @@ document.addEventListener('DOMContentLoaded', () => {
   switchView('status');
   setupTabs();
   setupTranslationsHandlers();
+  setupScanInfoHandlers();
   renderBridge();
   listenScanLogs();
   setupHandlers();

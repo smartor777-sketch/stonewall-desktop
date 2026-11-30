@@ -40,6 +40,11 @@ export const messages = {
   scanOnlyInApp: 'Scanning is available in the running app',
   noFindings: 'No findings.',
   scanLog: 'Scan log',
+  scanInfo: '❓',
+  scanInfoTitle: 'About the scan',
+  scanQuickInfo: 'Quick scan (quick mode) looks for files in user and system folders: Downloads, Desktop, AppData, Temp, ProgramData, Public and Recycle Bin. Suitable for fast daily use.',
+  scanFullInfo: 'Full scan (full mode) scans all fixed local drives. It takes longer, but it is more thorough.',
+  scanInfoClose: 'Close',
   signature: 'signature',
 
   actionsTitle: 'Actions',

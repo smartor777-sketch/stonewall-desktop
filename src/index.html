@@ -70,7 +70,10 @@
 
       <div id="view-scanner" class="view hidden">
         <section class="panel" aria-labelledby="scan-title">
-          <h2 id="scan-title" data-i18n="scanTitle">Проверка</h2>
+          <div class="section-head">
+            <h2 id="scan-title" data-i18n="scanTitle">Проверка</h2>
+            <button id="infoScan" type="button" class="info-btn" data-i18n="scanInfo" aria-label="Подробнее о проверке">❓</button>
+          </div>
           <div class="actions">
             <button id="scanFast" type="button" data-requires-tauri data-i18n="scanFast">Быстрая проверка</button>
             <button id="scanFull" type="button" data-requires-tauri data-i18n="scanFull">Полная проверка</button>
@@ -85,6 +88,15 @@
             <summary data-i18n="scanLog">Журнал проверки</summary>
             <pre id="scan-log"></pre>
           </details>
+
+          <div id="scanInfoOverlay" class="modal-overlay">
+            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="scanInfoTitle">
+              <h2 id="scanInfoTitle" data-i18n="scanInfoTitle">О проверке</h2>
+              <p id="scanQuickInfo" data-i18n="scanQuickInfo"></p>
+              <p id="scanFullInfo" data-i18n="scanFullInfo"></p>
+              <button id="scanInfoClose" type="button" data-i18n="scanInfoClose">Закрыть</button>
+            </div>
+          </div>
         </section>
 
         <section class="panel" aria-labelledby="actions-title">

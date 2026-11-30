@@ -5,7 +5,7 @@
   "type": "module",
   "description": "StoneWall Desktop — GUI shell for glassbox-antivirus (Tauri + Python)",
   "scripts": {
-    "check:js": "node --check src/main.js && node --check src/utils/logger.js",
+    "check:js": "node --check src/main.js && node --check src/utils/logger.js && node --check src/locales/ru.js && node --check src/locales/en.js",
     "tauri": "tauri"
   },
   "devDependencies": {
