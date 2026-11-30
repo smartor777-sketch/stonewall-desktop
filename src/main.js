@@ -8,7 +8,7 @@ const STONEWALL_LOCALES = Object.freeze({
 });
 
 const STONEWALL_DEMO_STATUS = Object.freeze({
-  appVersion: '0.3.0',
+  appVersion: '0.3.1',
   pythonInstalled: false,
   pythonVersion: '—',
   pythonPath: '—',
@@ -403,6 +403,17 @@ function setupScanInfoHandlers() {
 }
 
 function setupHandlers() {
+  document.querySelectorAll('a.external-link').forEach((link) => {
+    link.addEventListener('click', async (event) => {
+      event.preventDefault();
+      try {
+        await invokeCommand('open_external', { url: link.href });
+      } catch (error) {
+        logger.error('setup', `Failed to open external link: ${formatError(error)}`);
+      }
+    });
+  });
+
   document.getElementById('installScanner')?.addEventListener('click', async () => {
     showSetupMessage(t('setupBusy'), false);
     try {

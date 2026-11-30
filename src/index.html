@@ -67,6 +67,18 @@
           <p id="setup-message" class="hint" role="status">—</p>
 
           <div id="keySetup" class="key-setup">
+            <p class="key-help-title" data-i18n="keysWhereTitle">Где взять ключи:</p>
+            <ul class="key-help">
+              <li>
+                <a class="external-link" href="https://www.virustotal.com/gui/my-apikey" target="_blank" rel="noreferrer noopener">VirusTotal API key</a>
+                <span class="hint" data-i18n="vtKeyWhere">зарегистрируйтесь на virustotal.com, подтвердите почту, откройте профиль → API key.</span>
+              </li>
+              <li>
+                <a class="external-link" href="https://auth.abuse.ch/" target="_blank" rel="noreferrer noopener">abuse.ch Auth-Key</a>
+                <span class="hint" data-i18n="abusechKeyWhere">войдите через Google/GitHub/X/LinkedIn, в профиле → Optional → создайте Auth-Key → Save profile.</span>
+              </li>
+            </ul>
+
             <div id="vtKeyBlock" class="key-block hidden">
               <label for="vtKeyInput" data-i18n="vtKeyPrompt">Нет ключа VirusTotal. Введите его, чтобы проверять файлы онлайн.</label>
               <div class="key-row">

@@ -103,6 +103,24 @@ body {
   gap: 20px;
 }
 
+.key-help-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.key-help {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.key-help li {
+  line-height: 1.4;
+}
+
 .key-setup {
   display: grid;
   gap: 12px;

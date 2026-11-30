@@ -90,6 +90,20 @@ fn open_python_download() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    if !url.to_lowercase().starts_with("https://") {
+        return Err("Разрешены только https-ссылки".to_string());
+    }
+    let mut command = Command::new("cmd");
+    command.creation_flags(CREATE_NO_WINDOW);
+    command.args(["/c", "start", "", &url]);
+    command
+        .spawn()
+        .map_err(|error| format!("Не удалось открыть ссылку: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 fn open_report(path: String) -> Result<(), String> {
     let report_path = std::path::Path::new(&path);
     if !report_path.is_file() {
@@ -112,6 +126,7 @@ fn main() {
             scanner_status,
             install_scanner,
             open_python_download,
+            open_external,
             open_report,
             save_key,
             scan::scan,
