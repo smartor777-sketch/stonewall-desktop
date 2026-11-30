@@ -159,7 +159,7 @@ def _set_keys(args):
         cfg = common.read_config_file()
     except Exception as e:
         print(f"[!] Не удалось прочитать {common.CONFIG_FILE}: {e}")
-        print("    Исправьте файл вручную (glassbox config --open) или удалите его, он создастся заново.")
+        print("    Исправьте файл вручную или удалите его, он создастся заново.")
         return 1
     for field, value, label in (("vt_api_key", args.vt_key, "VirusTotal"),
                                 ("abusech_auth_key", args.abusech_key, "abuse.ch")):
@@ -208,13 +208,13 @@ def _config(args):
     if info.get("updated"):
         print(f"Базы обновлены:  {info['updated']} (хешей: {info.get('hashes', 0)}, правил: {info.get('rules', 0)})")
     else:
-        print("Базы ещё не скачаны: выполните «glassbox update».")
+        print("Базы ещё не скачаны: нажмите «Обновить базы» в StoneWall Desktop.")
     print()
     if not (cfg.get("vt_api_key") and cfg.get("abusech_auth_key")):
-        print("Задать ключи:       glassbox config --vt-key   и   glassbox config --abusech-key")
+        print("Задать ключи:       в настройках StoneWall Desktop")
     if not info.get("updated"):
-        print("Скачать базы:       glassbox update")
-    print("Запустить проверку: glassbox scan --elevate")
+        print("Скачать базы:       «Обновить базы» в StoneWall Desktop")
+    print("Запустить проверку: «Быстрая проверка» или «Полная проверка» в StoneWall Desktop")
     if args.open:
         if common.IS_WIN:
             subprocess.Popen(["notepad.exe", common.CONFIG_FILE])
@@ -245,26 +245,25 @@ class RuParser(argparse.ArgumentParser):
 
 
 QUICK_START = """быстрый старт:
-  glassbox config --vt-key        сохранить ключ VirusTotal (необязательно)
-  glassbox config --abusech-key   сохранить ключ abuse.ch (необязательно)
-  glassbox update                 скачать базы
-  glassbox scan --elevate         проверить компьютер (обычный запуск)
+  сохранить ключи VirusTotal и abuse.ch в настройках StoneWall Desktop
+  «Обновить базы»                 скачать базы
+  «Быстрая проверка» / «Полная проверка»   проверить компьютер
 
-подробнее о команде: glassbox КОМАНДА -h"""
+подробнее о команде: КОМАНДА -h"""
 
 
 def build_parser():
     ap = RuParser(
-        prog="glassbox",
-        description="Glassbox — прозрачный антивирусный сканер для Windows. Ничего не удаляет без вашей команды.",
+        prog="stonewall-desktop",
+        description="StoneWall Desktop — лёгкий антивирусный сканер для Windows. Ничего не удаляет без вашего подтверждения.",
         epilog=QUICK_START,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", action="version", version=f"Glassbox Antivirus Scanner {common.__version__}",
+    ap.add_argument("--version", action="version", version=f"StoneWall Desktop scanner {common.__version__}",
                     help="показать версию")
     sub = ap.add_subparsers(dest="cmd", metavar="команда")
 
     s = sub.add_parser("scan", help="проверить компьютер",
-                       epilog="обычный запуск: glassbox scan --elevate")
+                       epilog="обычный запуск: «Быстрая проверка» в StoneWall Desktop")
     scanner.add_arguments(s)
     s.add_argument("--elevate", action="store_true", help="перезапуститься с правами администратора")
     s.add_argument("--pause", action="store_true", help=argparse.SUPPRESS)
@@ -303,10 +302,10 @@ def main(argv=None):
         created = common.ensure_data_dir()
         if args.cmd != "config":
             print(f"[i] Папка данных: {common.DATA_DIR} ({common.data_dir_source_text()}). "
-                  "Сменить: glassbox config --home ПАПКА")
+                  "Сменить в настройках StoneWall Desktop")
         if created:
             print(f"[i] Создан файл настроек: {common.CONFIG_FILE}")
-            print("    Ключи можно задать командами: glassbox config --vt-key  и  glassbox config --abusech-key")
+            print("    Ключи можно задать в настройках StoneWall Desktop")
 
     if args.cmd == "scan":
         if common.IS_WIN:
@@ -314,8 +313,7 @@ def main(argv=None):
             if not winmem.is_admin():
                 if args.elevate:
                     return _elevate(argv)
-                print("[i] Совет: для полной проверки запустите «glassbox scan --elevate» "
-                      "или откройте терминал от имени администратора.")
+                print("[i] Совет: для полной проверки запустите StoneWall Desktop от имени администратора.")
         rc = scanner.run(args)
         if args.pause:
             try:

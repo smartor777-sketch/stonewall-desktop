@@ -82,7 +82,10 @@
           <p id="scan-message" class="hint" role="status">Проверка ещё не запускалась</p>
 
           <div id="scan-summary" class="summary hidden"></div>
-          <div id="scan-findings" class="findings"></div>
+          <button id="toggleResults" type="button" class="pill hidden" data-i18n="toggleResults">Показать результаты тестирования</button>
+          <div id="scan-results" class="hidden">
+            <div id="scan-findings" class="findings"></div>
+          </div>
 
           <details class="log-details">
             <summary data-i18n="scanLog">Журнал проверки</summary>

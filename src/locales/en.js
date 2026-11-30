@@ -45,6 +45,7 @@ export const messages = {
   scanQuickInfo: 'Quick scan (quick mode) looks for files in user and system folders: Downloads, Desktop, AppData, Temp, ProgramData, Public and Recycle Bin. Suitable for fast daily use.',
   scanFullInfo: 'Full scan (full mode) scans all fixed local drives. It takes longer, but it is more thorough.',
   scanInfoClose: 'Close',
+  toggleResults: 'Show test results',
   signature: 'signature',
 
   actionsTitle: 'Actions',

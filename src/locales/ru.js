@@ -45,6 +45,7 @@ export const messages = {
   scanQuickInfo: 'Быстрая проверка (быстрый режим) ищет файлы в пользовательских и системных папках: Downloads, Desktop, AppData, Temp, ProgramData, Public и корзина. Подходит для быстрой ежедневной проверки.',
   scanFullInfo: 'Полная проверка (полный режим) сканирует все локальные диски целиком. Дольше, но полнее.',
   scanInfoClose: 'Закрыть',
+  toggleResults: 'Показать результаты тестирования',
   signature: 'подпись',
 
   actionsTitle: 'Действия',

@@ -157,6 +157,7 @@ function renderFindings(findings) {
   }
   if (!findings.length) {
     container.innerHTML = `<p class="hint">${escapeHtml(t('noFindings'))}</p>`;
+    document.getElementById('toggleResults')?.classList.add('hidden');
     return;
   }
   container.innerHTML = findings
@@ -181,6 +182,7 @@ function renderFindings(findings) {
         </article>`;
     })
     .join('');
+  document.getElementById('toggleResults')?.classList.toggle('hidden', !findings.length);
 }
 
 function renderSummary(result) {
@@ -202,8 +204,18 @@ function renderSummary(result) {
   const notes = result.notes ?? [];
   element.insertAdjacentHTML(
     'beforeend',
-    notes.length ? notes.map((note) => `<p class="note">${escapeHtml(note)}</p>`).join('') : '',
+    notes.length ? notes.map((note) => `<p class="note">${escapeHtml(sanitizeNote(localizeValue(note)))}</p>`).join('') : '',
   );
+}
+
+function sanitizeNote(text) {
+  return String(text ?? '')
+    .replace(/выполните «glassbox update»/gi, t('updateDb'))
+    .replace(/glassbox update/gi, t('updateDb'))
+    .replace(/glassbox config/gi, 'настройки StoneWall Desktop')
+    .replace(/\(см\. README\)/gi, '')
+    .replace(/см\. README/gi, 'настройки StoneWall Desktop')
+    .replace(/Glassbox/gi, 'StoneWall Desktop');
 }
 
 function renderResult(result) {
@@ -244,6 +256,8 @@ async function runScan(options) {
   stonewallLogLines = [];
   renderLog();
   document.getElementById('scan-summary')?.classList.add('hidden');
+  document.getElementById('scan-results')?.classList.add('hidden');
+  document.getElementById('toggleResults')?.classList.add('hidden');
   const findings = document.getElementById('scan-findings');
   if (findings) {
     findings.innerHTML = '';
@@ -406,6 +420,10 @@ function setupHandlers() {
       logger.error('setup', `Failed to open Python page: ${formatError(error)}`);
       showSetupMessage(formatError(error), true);
     }
+  });
+
+  document.getElementById('toggleResults')?.addEventListener('click', () => {
+    document.getElementById('scan-results')?.classList.toggle('hidden');
   });
 
   document.getElementById('scanFast')?.addEventListener('click', () => {

@@ -512,9 +512,9 @@ class Scanner:
         if info.get("updated"):
             log(f"[*] Базы обновлены: {info['updated']}")
         if not self.hashdb:
-            self.note("База хешей не загружена — выполните «glassbox update» (нужен бесплатный ключ abuse.ch).")
+            self.note("База хешей не загружена — нажмите «Обновить базы» в StoneWall Desktop (нужен бесплатный ключ abuse.ch).")
         if self.rules_count <= 1:
-            self.note("Правила YARA почти не загружены — выполните «glassbox update».")
+            self.note("Правила YARA почти не загружены — нажмите «Обновить базы» в StoneWall Desktop.")
 
     # -- 1. процессы ---------------------------------------------------------
 
@@ -1021,7 +1021,8 @@ class Scanner:
                 log(f"      {n}/{total}")
         if self.stats["proc_mem_denied"]:
             self.note(f"Память {self.stats['proc_mem_denied']} процессов прочитать не удалось "
-                      "(защищённые системные процессы или нет прав администратора).")
+                      "(защищённые системные процессы или нет прав администратора). "
+                      "Запустите StoneWall Desktop с правами администратора для полной проверки памяти.")
 
     def scan_process_memory(self, reader, h, pi):
         low = pi.name.lower()
@@ -1077,7 +1078,7 @@ class Scanner:
                 self.note("Режим без интернета: сканер не отправлял никаких сетевых запросов.")
             return
         if not key:
-            self.note("Проверка через VirusTotal пропущена: не указан ключ (см. README).")
+            self.note("Проверка через VirusTotal пропущена: не указан ключ. Укажите ключ в настройках StoneWall Desktop.")
             return
         cand = [fi for fi in self.files.values()
                 if fi.exists and fi.sha256 and not fi.signed_ok
@@ -1130,7 +1131,7 @@ class Scanner:
                 time.sleep(61)
                 return self.vt_lookup(key, sha, retry=False)
             if e.code in (401, 403):
-                self.note("VirusTotal отклонил ключ — проверьте его в файле настроек (команда «glassbox config»).")
+                self.note("VirusTotal отклонил ключ — проверьте его в настройках StoneWall Desktop.")
                 return "stop"
             if e.code == 429:
                 self.note("Исчерпан лимит запросов VirusTotal на сегодня.")
@@ -1152,7 +1153,7 @@ class Scanner:
         log(f"Сканер v{VERSION} — {'полная проверка дисков' if self.args.full else 'быстрая проверка'}")
         if not self.admin:
             log("[!] Сканер запущен без прав администратора: часть процессов и папок будет недоступна.")
-            self.note("Проверка шла без прав администратора — результаты неполные.")
+            self.note("Проверка StoneWall Desktop шла без прав администратора — результаты неполные. Запустите StoneWall Desktop от имени администратора.")
         if IS_WIN:
             winmem.enable_debug_privilege()
         self.load_databases()
@@ -1389,7 +1390,7 @@ def selftest():
         print(f"База хешей ({len(db)} записей): образец {'найден' if hit else 'НЕ найден'}")
         ok &= hit
     else:
-        print("База хешей не загружена (выполните «glassbox update»)")
+        print("База хешей не загружена (нажмите «Обновить базы» в StoneWall Desktop)")
     rules = common.load_rules()
     if rules:
         matches = [m.rule for m in rules.match(data=sample)]

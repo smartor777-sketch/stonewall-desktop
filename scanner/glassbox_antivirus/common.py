@@ -59,8 +59,8 @@ def _data_dir():
 
 
 def data_dir_source_text():
-    return {"env": "задана переменной окружения GLASSBOX_HOME",
-            "custom": "своя, выбрана командой glassbox config --home",
+    return {"env": "задана приложением StoneWall Desktop",
+            "custom": "выбрана в настройках StoneWall Desktop",
             "default": "по умолчанию"}[DATA_DIR_SOURCE]
 
 
