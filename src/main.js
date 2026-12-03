@@ -8,7 +8,7 @@ const STONEWALL_LOCALES = Object.freeze({
 });
 
 const STONEWALL_DEMO_STATUS = Object.freeze({
-  appVersion: '0.3.6',
+  appVersion: '0.3.7',
   pythonInstalled: false,
   pythonVersion: '—',
   pythonPath: '—',
@@ -188,6 +188,7 @@ function renderFindings(findings) {
             <span class="score">${escapeHtml(finding.score)}</span>
           </div>
           <ul class="reasons">${reasons}</ul>
+          <p class="hint">${escapeHtml(t('source'))}: ${escapeHtml((finding.sources ?? []).join(', '))}</p>
           <p class="hint">${escapeHtml(finding.context)}${finding.signature ? ` · ${escapeHtml(t('signature'))}: ${escapeHtml(finding.signature)}` : ''} ${vtLink}</p>
         </article>`;
     })

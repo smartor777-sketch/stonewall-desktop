@@ -62,6 +62,7 @@ export const messages = {
   scanInfoClose: 'Закрыть',
   toggleResults: 'Показать результаты тестирования',
   signature: 'подпись',
+  source: 'Источник проверки',
 
   actionsTitle: 'Действия',
   futureActions: 'Эти кнопки подключаются на следующих этапах.',

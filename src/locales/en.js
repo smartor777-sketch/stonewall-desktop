@@ -62,6 +62,7 @@ export const messages = {
   scanInfoClose: 'Close',
   toggleResults: 'Show test results',
   signature: 'signature',
+  source: 'Check source',
 
   actionsTitle: 'Actions',
   futureActions: 'These buttons will be connected in later stages.',

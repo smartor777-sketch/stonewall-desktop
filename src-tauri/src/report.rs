@@ -21,6 +21,7 @@ pub struct UiFinding {
     pub signature: String,
     pub sha256: String,
     pub virus_total_url: String,
+    pub sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -104,6 +105,41 @@ fn context_from(value: Option<&Value>) -> String {
     }
 }
 
+fn sources_from(value: &Value, reasons: &[UiReason], is_process: bool) -> Vec<String> {
+    let mut sources = vec!["StoneWall Desktop".to_string()];
+    if value
+        .get("yara")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+        || reasons.iter().any(|reason| reason.text.contains("YARA"))
+    {
+        sources.push("YARA".to_string());
+    }
+    if reasons.iter().any(|reason| reason.text.contains("MalwareBazaar")) {
+        sources.push("MalwareBazaar".to_string());
+    }
+    if value.get("virustotal").is_some_and(|v| !v.is_null())
+        || reasons.iter().any(|reason| reason.text.contains("VirusTotal"))
+    {
+        sources.push("VirusTotal".to_string());
+    }
+    if value.get("opentip").is_some_and(|v| !v.is_null())
+        || reasons.iter().any(|reason| reason.text.contains("Kaspersky OpenTIP"))
+    {
+        sources.push("Kaspersky OpenTIP".to_string());
+    }
+    if !is_process {
+        let signature = as_string(value.get("signature"));
+        if !signature.is_empty() {
+            sources.push(format!("Authenticode: {signature}"));
+        }
+    }
+    if reasons.iter().any(|reason| reason.text.contains("памяти процесса")) || is_process {
+        sources.push("память процесса".to_string());
+    }
+    sources
+}
+
 fn finding_from(value: &Value, is_process: bool) -> UiFinding {
     let score = value.get("score").and_then(Value::as_i64).unwrap_or_default();
     let sha256 = as_string(value.get("sha256"));
@@ -118,11 +154,14 @@ fn finding_from(value: &Value, is_process: bool) -> UiFinding {
         as_string(value.get("path"))
     };
 
+    let reasons = reasons_from(value.get("reasons"));
+    let sources = sources_from(value, &reasons, is_process);
+
     UiFinding {
         path,
         score,
         level: level(score).to_string(),
-        reasons: reasons_from(value.get("reasons")),
+        reasons,
         context: context_from(value.get("contexts")),
         signature: as_string(value.get("signature")),
         virus_total_url: if sha256.is_empty() {
@@ -131,6 +170,7 @@ fn finding_from(value: &Value, is_process: bool) -> UiFinding {
             format!("https://www.virustotal.com/gui/file/{sha256}")
         },
         sha256,
+        sources,
     }
 }
 
