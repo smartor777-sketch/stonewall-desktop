@@ -142,7 +142,9 @@ def load_config():
         cfg["vt_api_key"] = os.environ["VT_API_KEY"]
     if os.environ.get("ABUSECH_AUTH_KEY"):
         cfg["abusech_auth_key"] = os.environ["ABUSECH_AUTH_KEY"]
-    if os.environ.get("OPENTIP_API_KEY"):
+    if os.environ.get("OPENTIP_APIKEY"):
+        cfg["opentip_api_key"] = os.environ["OPENTIP_APIKEY"]
+    elif os.environ.get("OPENTIP_API_KEY"):
         cfg["opentip_api_key"] = os.environ["OPENTIP_API_KEY"]
     return cfg
 

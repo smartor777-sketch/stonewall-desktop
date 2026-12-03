@@ -8,7 +8,7 @@ const STONEWALL_LOCALES = Object.freeze({
 });
 
 const STONEWALL_DEMO_STATUS = Object.freeze({
-  appVersion: '0.3.5',
+  appVersion: '0.3.6',
   pythonInstalled: false,
   pythonVersion: '—',
   pythonPath: '—',

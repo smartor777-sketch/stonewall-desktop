@@ -1174,13 +1174,13 @@ class Scanner:
 
     def opentip_lookup(self, key, sha):
         endpoint = (self.cfg.get("opentip_endpoint")
-                    or "https://opentip.kaspersky.com/api/v1/search/hash/{hash}")
-        url = endpoint.format(hash=sha, sha256=sha)
+                    or "https://opentip.kaspersky.com/api/v1/search/hash?request={hash}")
+        url = endpoint.format(hash=sha, sha256=sha, request=sha)
         header_name = self.cfg.get("opentip_auth_header") or "x-api-key"
         req = urllib.request.Request(url, headers={header_name: key, "User-Agent": f"StoneWall-Desktop/{VERSION}"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
-                data = json.load(r)
+                raw = r.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return {"found": False}
@@ -1194,7 +1194,19 @@ class Scanner:
         except Exception as e:
             self.note(f"Kaspersky OpenTIP недоступен: {e}")
             return "stop"
-        return {"found": True, "raw": data}
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = {"raw": raw}
+        general = data.get("FileGeneralInfo", {}) if isinstance(data, dict) else {}
+        detections = (data.get("DetectionsInfo") or []) if isinstance(data, dict) else []
+        detection_names = [d.get("DetectionName", "") for d in detections if isinstance(d, dict)]
+        return {
+            "found": True,
+            "raw": data,
+            "verdict": general.get("FileStatus", ""),
+            "detections": detection_names,
+        }
 
     # -- отчёт ---------------------------------------------------------------
 
