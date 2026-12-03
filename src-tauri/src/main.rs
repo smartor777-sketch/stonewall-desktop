@@ -23,6 +23,7 @@ struct ScannerStatus {
     keys_status: String,
     has_virus_total_key: bool,
     has_abusech_key: bool,
+    has_opentip_key: bool,
     bases_date: String,
 }
 
@@ -35,7 +36,7 @@ fn scanner_status() -> ScannerStatus {
         .map(|version| format!("{version} (локально)"))
         .unwrap_or_else(|| "—".to_string());
     let data_dir = setup::data_dir();
-    let (has_virus_total_key, has_abusech_key) = setup::keys_presence(&data_dir);
+    let (has_virus_total_key, has_abusech_key, has_opentip_key) = setup::keys_presence(&data_dir);
 
     ScannerStatus {
         app_version: env!("CARGO_PKG_VERSION"),
@@ -54,6 +55,7 @@ fn scanner_status() -> ScannerStatus {
         keys_status: setup::keys_status(&data_dir),
         has_virus_total_key,
         has_abusech_key,
+        has_opentip_key,
         bases_date: setup::bases_status(&data_dir),
     }
 }

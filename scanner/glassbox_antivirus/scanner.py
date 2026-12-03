@@ -245,6 +245,7 @@ class FileInfo:
         self.signer = ""
         self.yara = []
         self.vt = None
+        self.opentip = None
         self.error = None
         self.lock = threading.Lock()
 
@@ -458,7 +459,7 @@ class Scanner:
         self.autoruns = []
         self.notes = []
         self.stats = {"files_scanned": 0, "files_errors": 0, "proc_mem_scanned": 0,
-                      "proc_mem_denied": 0, "vt_checked": 0}
+                      "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0}
         self.started = datetime.datetime.now()
         self.admin = winmem.is_admin() if IS_WIN else (os.geteuid() == 0)
         self.hashdb = None
@@ -1147,6 +1148,54 @@ class Scanner:
         return {"found": True, "malicious": st.get("malicious", 0), "suspicious": st.get("suspicious", 0),
                 "total": total, "label": label}
 
+    # -- Kaspersky OpenTIP ----------------------------------------------------
+    def kaspersky_opentip(self):
+        key = self.args.opentip_key or self.cfg.get("opentip_api_key")
+        if self.args.no_opentip:
+            return
+        if not key:
+            return
+        cand = [fi for fi in self.files.values()
+                if fi.exists and fi.sha256 and not fi.signed_ok
+                and (fi.is_executable or fi.ext in SCRIPT_EXT)
+                and not any(v >= 100 for v in fi.reasons.values())
+                and (fi.score >= 15 or (fi.contexts and not fi.tags & {"windows"}))]
+        cand.sort(key=lambda f: (-f.score, f.path))
+        limit = max(0, int(getattr(self.args, "opentip_limit", 10) or 10))
+        cand = cand[:limit]
+        for fi in cand:
+            res = self.opentip_lookup(key, fi.sha256)
+            if res == "stop":
+                break
+            if res is None:
+                continue
+            fi.opentip = res
+            self.stats["opentip_checked"] += 1
+
+    def opentip_lookup(self, key, sha):
+        endpoint = (self.cfg.get("opentip_endpoint")
+                    or "https://opentip.kaspersky.com/api/v1/search/hash/{hash}")
+        url = endpoint.format(hash=sha, sha256=sha)
+        header_name = self.cfg.get("opentip_auth_header") or "x-api-key"
+        req = urllib.request.Request(url, headers={header_name: key, "User-Agent": f"StoneWall-Desktop/{VERSION}"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return {"found": False}
+            if e.code in (401, 403):
+                self.note("Kaspersky OpenTIP отклонил ключ — проверьте его в настройках StoneWall Desktop.")
+                return "stop"
+            if e.code == 429:
+                self.note("Исчерпан лимит запросов Kaspersky OpenTIP.")
+                return "stop"
+            return None
+        except Exception as e:
+            self.note(f"Kaspersky OpenTIP недоступен: {e}")
+            return "stop"
+        return {"found": True, "raw": data}
+
     # -- отчёт ---------------------------------------------------------------
 
     def run(self):
@@ -1165,6 +1214,7 @@ class Scanner:
         self.heuristics()
         self.scan_memory()
         self.virustotal()
+        self.kaspersky_opentip()
         return self.write_report()
 
     def findings(self):
@@ -1211,7 +1261,7 @@ class Scanner:
             "stats": self.stats,
             "files": [{"path": f.path, "score": f.score, "reasons": f.reasons, "contexts": f.contexts,
                        "sha256": f.sha256, "size": f.size, "signature": f.sig_status, "signer": f.signer,
-                       "yara": f.yara, "virustotal": f.vt} for f in files],
+                       "yara": f.yara, "virustotal": f.vt, "opentip": f.opentip} for f in files],
             "processes": [{"pid": p.pid, "name": p.name, "exe": p.exe, "cmdline": p.cmdline,
                            "parent": p.parent_name, "score": p.score, "reasons": p.reasons,
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
@@ -1408,7 +1458,7 @@ def selftest():
             print(f"Чтение памяти процессов: недоступно ({e})")
     print("Самопроверка пройдена." if ok else "Самопроверка НЕ пройдена.")
     if ok:
-        print("Запустить проверку компьютера: glassbox scan --elevate")
+        print("Запустить проверку компьютера: StoneWall Desktop от имени администратора")
     return 0 if ok else 1
 
 
@@ -1417,10 +1467,13 @@ def add_arguments(ap):
     ap.add_argument("--fast", action="store_true", help="не проверять библиотеки, загруженные в процессы")
     ap.add_argument("--no-memory", action="store_true", help="не проверять память процессов")
     ap.add_argument("--no-vt", action="store_true", help="не обращаться к VirusTotal")
+    ap.add_argument("--no-opentip", action="store_true", help="не обращаться к Kaspersky OpenTIP")
     ap.add_argument("--offline", action="store_true",
-                    help="не обращаться в интернет вообще (сейчас это то же, что --no-vt)")
+                    help="не обращаться в интернет вообще (сейчас это то же, что --no-vt и --no-opentip)")
     ap.add_argument("--vt-key", help="ключ VirusTotal (иначе берётся из config.json или VT_API_KEY)")
     ap.add_argument("--vt-limit", type=int, default=20, help="сколько файлов максимум проверить на VirusTotal")
+    ap.add_argument("--opentip-key", help="ключ Kaspersky OpenTIP (иначе config.json или OPENTIP_API_KEY)")
+    ap.add_argument("--opentip-limit", type=int, default=10, help="сколько файлов максимум проверить через Kaspersky OpenTIP")
     ap.add_argument("--no-open", action="store_true", help="не открывать отчёт после проверки")
     ap.add_argument("paths", nargs="*", help="дополнительные файлы или папки для проверки")
 
@@ -1428,6 +1481,7 @@ def add_arguments(ap):
 def run(args):
     if args.offline:
         args.no_vt = True
+        args.no_opentip = True
     try:
         return Scanner(args).run()
     except KeyboardInterrupt:

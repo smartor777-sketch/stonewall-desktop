@@ -32,6 +32,8 @@ pub struct ScanOptions {
     pub no_memory: bool,
     #[serde(default)]
     pub no_vt: bool,
+    #[serde(default)]
+    pub no_opentip: bool,
     pub vt_limit: Option<u32>,
 }
 
@@ -175,6 +177,9 @@ fn scan_blocking(
     }
     if options.no_vt {
         command.arg("--no-vt");
+    }
+    if options.no_opentip {
+        command.arg("--no-opentip");
     }
     if let Some(limit) = options.vt_limit {
         command.args(["--vt-limit", &limit.to_string()]);

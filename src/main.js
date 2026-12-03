@@ -8,7 +8,7 @@ const STONEWALL_LOCALES = Object.freeze({
 });
 
 const STONEWALL_DEMO_STATUS = Object.freeze({
-  appVersion: '0.3.4',
+  appVersion: '0.3.5',
   pythonInstalled: false,
   pythonVersion: '—',
   pythonPath: '—',
@@ -18,6 +18,7 @@ const STONEWALL_DEMO_STATUS = Object.freeze({
   keysStatus: '—',
   hasVirusTotalKey: false,
   hasAbusechKey: false,
+  hasOpentipKey: false,
   basesDate: '—',
 });
 
@@ -122,6 +123,7 @@ function renderStatus(status) {
 function renderKeyPrompts(status) {
   document.getElementById('vtKeyBlock')?.classList.toggle('hidden', Boolean(status.hasVirusTotalKey));
   document.getElementById('abuseKeyBlock')?.classList.toggle('hidden', Boolean(status.hasAbusechKey));
+  document.getElementById('opentipKeyBlock')?.classList.toggle('hidden', Boolean(status.hasOpentipKey));
 }
 
 function showSetupMessage(text, isError) {
@@ -452,6 +454,7 @@ function setupHandlers() {
 
   document.getElementById('saveVtKey')?.addEventListener('click', () => saveKey('vt_api_key', 'vtKeyInput', 'keySaved'));
   document.getElementById('saveAbusechKey')?.addEventListener('click', () => saveKey('abusech_auth_key', 'abuseKeyInput', 'keySaved'));
+  document.getElementById('saveOpentipKey')?.addEventListener('click', () => saveKey('opentip_api_key', 'opentipKeyInput', 'keySaved'));
 
   document.getElementById('updateDb')?.addEventListener('click', async () => {
     showScanMessage(t('updateDbBusy'), 'info');

@@ -204,15 +204,15 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// Какие ключи уже заданы.
-pub fn keys_presence(data_dir: &Path) -> (bool, bool) {
+pub fn keys_presence(data_dir: &Path) -> (bool, bool, bool) {
     let config_path = data_dir.join("config.json");
     let text = match fs::read_to_string(config_path) {
         Ok(text) => text,
-        Err(_) => return (false, false),
+        Err(_) => return (false, false, false),
     };
     let config: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
-        Err(_) => return (false, false),
+        Err(_) => return (false, false, false),
     };
 
     let has_vt = config
@@ -223,22 +223,28 @@ pub fn keys_presence(data_dir: &Path) -> (bool, bool) {
         .get("abusech_auth_key")
         .and_then(|value| value.as_str())
         .is_some_and(|key| !key.is_empty());
-    (has_vt, has_abuse)
+    let has_opentip = config
+        .get("opentip_api_key")
+        .and_then(|value| value.as_str())
+        .is_some_and(|key| !key.is_empty());
+    (has_vt, has_abuse, has_opentip)
 }
 
 pub fn keys_status(data_dir: &Path) -> String {
-    let (has_vt, has_abuse) = keys_presence(data_dir);
-    match (has_vt, has_abuse) {
-        (true, true) => "VirusTotal и abuse.ch: есть".to_string(),
-        (true, false) => "VirusTotal: есть, abuse.ch: нет".to_string(),
-        (false, true) => "abuse.ch: есть, VirusTotal: нет".to_string(),
-        (false, false) => "не настроены".to_string(),
+    let (has_vt, has_abuse, has_opentip) = keys_presence(data_dir);
+    let mut parts = Vec::new();
+    parts.push(if has_vt { "VirusTotal: есть" } else { "VirusTotal: нет" });
+    parts.push(if has_abuse { "abuse.ch: есть" } else { "abuse.ch: нет" });
+    parts.push(if has_opentip { "OpenTIP: есть" } else { "OpenTIP: нет" });
+    if !has_vt && !has_abuse && !has_opentip {
+        return "не настроены".to_string();
     }
+    parts.join(", ")
 }
 
 /// Атомарно добавляет/обновляет ключ в config.json. Значение нигде не логируется.
 pub fn save_key(field: &str, value: &str) -> Result<(), String> {
-    if field != "vt_api_key" && field != "abusech_auth_key" {
+    if field != "vt_api_key" && field != "abusech_auth_key" && field != "opentip_api_key" {
         return Err("Неизвестное поле ключа".to_string());
     }
 
