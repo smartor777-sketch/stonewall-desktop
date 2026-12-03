@@ -48,7 +48,7 @@ export const messages = {
   saveVtKey: 'Save VirusTotal key',
   saveAbusechKey: 'Save abuse.ch key',
   opentipKeyPrompt: 'No Kaspersky OpenTIP key. Enter it to check files through Kaspersky.',
-  opentipKeyWhere: 'Kaspersky OpenTIP: https://opentip.kaspersky.com/token — API token; local `opentip_api_key` / `OPENTIP_APIKEY`, `x-api-key`, SHA-256 only, no file upload.',
+  opentipKeyWhere: 'Kaspersky OpenTIP: go to https://opentip.kaspersky.com, register and request a token in your own account. Local `opentip_api_key` / `OPENTIP_APIKEY`, `x-api-key`, SHA-256 only, no file upload.',
   saveOpentipKey: 'Save Kaspersky OpenTIP key',
   keysWhereTitle: 'Where to get keys:',
   vtKeyWhere: 'register on virustotal.com, confirm your email, open profile → API key.',
