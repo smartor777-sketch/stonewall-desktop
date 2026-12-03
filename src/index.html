@@ -77,6 +77,10 @@
                 <a class="external-link" href="https://auth.abuse.ch/" target="_blank" rel="noreferrer noopener">abuse.ch Auth-Key</a>
                 <span class="hint" data-i18n="abusechKeyWhere">войдите через Google/GitHub/X/LinkedIn, в профиле → Optional → создайте Auth-Key → Save profile.</span>
               </li>
+              <li>
+                <a class="external-link" href="https://opentip.kaspersky.com" target="_blank" rel="noreferrer noopener">Kaspersky OpenTIP</a>
+                <span class="hint" data-i18n="opentipKeyWhere">Kaspersky OpenTIP: зайдите на https://opentip.kaspersky.com, зарегистрируйтесь и запросите токен в своей учётной записи. Локально `opentip_api_key` / `OPENTIP_APIKEY`, header `x-api-key`, только SHA-256, без upload файлов.</span>
+              </li>
             </ul>
 
             <div id="vtKeyBlock" class="key-block hidden">
@@ -95,7 +99,6 @@
             </div>
             <div id="opentipKeyBlock" class="key-block hidden">
               <label for="opentipKeyInput" data-i18n="opentipKeyPrompt">Нет ключа Kaspersky OpenTIP. Введите его, чтобы проверять файлы через Kaspersky.</label>
-              <p class="hint" data-i18n="opentipKeyWhere">Kaspersky OpenTIP: зайдите на https://opentip.kaspersky.com, зарегистрируйтесь и запросите токен в своей учётной записи. Только SHA-256, без upload файлов.</p>
               <div class="key-row">
                 <input id="opentipKeyInput" type="password" autocomplete="off" spellcheck="false" />
                 <button id="saveOpentipKey" type="button" data-requires-tauri data-i18n="saveOpentipKey">Сохранить ключ Kaspersky OpenTIP</button>
