@@ -34,7 +34,8 @@ fn main() {
     }
     if let Some(v) = imphash_of {
         let fnm = Path::new(&v).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-        println!("{}", serde_json::to_string(&serde_json::json!({"file": fnm, "imphash": stonewall_core::imphash_of_file(Path::new(&v))})).expect("json"));
+        let _fn = Path::new(&v).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        println!("{}", serde_json::to_string(&serde_json::json!({"file": _fn, "imphash": stonewall_core::imphash_of_file(Path::new(&v))})).expect("json"));
         return;
     }
     if let Some(v) = imphash_contains {

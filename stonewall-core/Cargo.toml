@@ -2,6 +2,7 @@
 name = "stonewall-core"
 version = "0.1.0"
 edition = "2021"
+autobins = false
 description = "StoneWall core: локальные базы и контракт-отчёт (paritу-шаг #1 для strangler-перехода)"
 
 [lib]
