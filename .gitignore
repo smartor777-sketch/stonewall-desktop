@@ -15,3 +15,6 @@ start-dev.log
 stonewall-core/target/
 start-dev.log
 
+
+tests/golden/imphash_data/
+

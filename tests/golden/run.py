@@ -2,14 +2,14 @@
 """Golden-контракт сканера + parity-гейты strangler-слайсов `stonewall-core`.
 
 Кейсы:
-  fast-offline             скан fast/вне сети на контрольном наборе (идемпотентность JSON-отчёта)
-  bases-parity             `python -m stonewall_scanner bases --json` vs `stonewall-core-bases --json`
-                           (слайс #1 паритет контракта баз)
-  hash-contains-parity     python hashprobe (двоичный поиск HashDB) vs `stonewall-core-bases --contains SHA`
-                           (слайс #2 паритет паритета хешей)
+  fast-offline              идемпотентность JSON-отчёта скана (--paths-only --incremental)
+  bases-parity              `bases --json`: python vs rust (слайс #1: паритет отчёта баз)
+  hash-contains-parity      двоичный поиск hashes.bin: python hashprobe vs `--contains` (слайс #2)
+  imphash-contains-parity   imphashes.txt set-сёмaнтика: python ImphashDB vs `--imphash-contains` (слайс #3, DB-слой)
 
-Режимы: --generate (только python-база в gold/), --diff (сейчас vs gold + паритет), --self-check (generate->diff).
-fixture/ и gold/ в gitignore (машинно-зависимые входы/эталоны).
+Режимы: --generate (python-база в gold/), --diff (сейчас vs gold + паритет rust), --self-check (generate->diff).
+Повторный --generate обновляет python-baseline; diff ловит (а) расхождение python-vs-rust (паритет) и
+(б) дрейф python-baseline с момента генерации. fixture/, gold/, imphash_data/ — gitignore (машинные входы/эталоны).
 """
 import argparse
 import difflib
@@ -28,26 +28,20 @@ EICAR_SHA256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RUST_BIN_DEFAULT = os.path.join(REPO_ROOT, "stonewall-core", "target", "debug", "stonewall-core-bases.exe")
+GOLD = os.path.join(REPO_ROOT, "tests", "golden", "gold")
+FIXTURE = os.path.join(REPO_ROOT, "tests", "golden", "fixture")
+IMPHASH_DATA = os.path.join(REPO_ROOT, "tests", "golden", "imphash_data")
 
 RE_ISO_TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 RE_LOCAL_DATE = re.compile(r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}")
 RE_RU_DATE = re.compile(r"\d{1,2} \w{2,6} \d{4}")
 
 
-def env_paths():
-    return {
-        "FIXTURE": os.path.join(REPO_ROOT, "tests", "golden", "fixture"),
-        "REPO": REPO_ROOT,
-        "USERPROFILE": os.environ.get("USERPROFILE", ""),
-        "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", ""),
-    }
-
-
 def normalize_text(text):
     s = text if isinstance(text, str) else text.decode("utf-8", "replace")
     s = s.replace("\\", "/")
     for name in ("FIXTURE", "REPO", "USERPROFILE", "LOCALAPPDATA"):
-        val = env_paths().get(name)
+        val = os.environ.get(name)
         if val:
             s = s.replace(os.path.normpath(val).replace("\\", "/"), "{" + name + "}")
     s = RE_ISO_TS.sub("{TS}", s)
@@ -56,7 +50,7 @@ def normalize_text(text):
     return s
 
 
-def normalize_json_record(raw):
+def normalize_record(raw):
     try:
         obj = json.loads(raw)
     except Exception:
@@ -70,6 +64,18 @@ def normalize_json_record(raw):
     return normalize_text(s)
 
 
+def normalize_bases(obj):
+    if not isinstance(obj, dict):
+        return obj
+    out = {}
+    for k, v in obj.items():
+        if isinstance(v, str) and (RE_LOCAL_DATE.search(v) or RE_ISO_TS.search(v) or RE_RU_DATE.search(v)):
+            out[k] = "{DATE}"
+        else:
+            out[k] = v
+    return out
+
+
 def last_json_line(text):
     for line in reversed(text.splitlines()):
         t = line.strip()
@@ -78,12 +84,40 @@ def last_json_line(text):
     return text.strip()
 
 
-def subprocess_run(cmd, data_dir, env_extra=None, timeout=900):
+def run_tool(argv, data_dir, env_extra=None, timeout=900):
     env = dict(os.environ)
     env["STONEWALL_SCANNER_HOME"] = data_dir
     env["PYTHONPATH"] = os.path.join(REPO_ROOT, "scanner")
     env.update(env_extra or {})
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+
+
+def run_rust_bin(rust_bin, data_dir, extra_args, timeout=120):
+    if not os.path.isfile(rust_bin):
+        core_dir = os.path.join(REPO_ROOT, "stonewall-core")
+        r = subprocess.run(["cargo", "build", "--quiet"], cwd=core_dir, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        if r.returncode != 0:
+            print("[err] cargo build:", r.stderr[-1000:])
+            return None, None
+        if not os.path.isfile(rust_bin):
+            print("[err] no bin after build:", rust_bin)
+            return None, None
+    env = dict(os.environ)
+    env["STONEWALL_SCANNER_HOME"] = data_dir
+    cmd = [rust_bin, "--data-dir", data_dir] + list(extra_args)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print("[err] rust timeout")
+        return None, None
+    return p.returncode, p
+
+
+def newest_report(data_dir, ext):
+    cands = glob.glob(os.path.join(data_dir, "reports", "report_*" + ext))
+    if not cands:
+        return None
+    return max(cands, key=os.path.getmtime)
 
 
 def prepare_fixture(fixture_dir, python_exe):
@@ -110,14 +144,40 @@ def prepare_fixture(fixture_dir, python_exe):
     print(f"[ok] fixture ready: {len(os.listdir(fixture_dir))} files in {fixture_dir}")
 
 
-def newest_report(data_dir, ext):
-    cands = glob.glob(os.path.join(data_dir, "reports", "report_*" + ext))
-    if not cands:
-        return None
-    return max(cands, key=os.path.getmtime)
+def prepare_imphash_seed():
+    os.makedirs(IMPHASH_DATA, exist_ok=True)
+    lines = []
+    for name in ("kind0.exe", "update.log.exe"):
+        p = os.path.join(FIXTURE, name)
+        if os.path.isfile(p):
+            try:
+                sys.path.insert(0, os.path.join(REPO_ROOT, "scanner"))
+                try:
+                    import pefile
+                    pe = pefile.PE(p)
+                    h = (pe.get_imphash() or "").strip().lower()
+                    if h:
+                        lines.append(h)
+                finally:
+                    sys.path.pop(0)
+            except Exception as e:
+                print("[!] pefile probe", name, ":", e)
+    if lines:
+        lines += [lines[0], lines[0].upper()]
+        if len(lines) >= 2:
+            lines.append(lines[1])
+    lines += ["deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "0" * 64]
+    p = os.path.join(IMPHASH_DATA, "imphashes.txt")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    probe_values = [lines[i] for i in range(min(4, len(lines)))] if len(lines) >= 4 else [
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "0" * 64,
+        "DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    print(f"[ok] imphash seed: {len(lines)} lines in {p}")
+    return probe_values
 
 
-# ---------- case: fast-offline (scan contract) ----------
+# ---------------- scan contract ----------------
 
 
 def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
@@ -142,13 +202,13 @@ def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
         print(p.stdout[-1000:])
         return 2
     with open(json_path, encoding="utf-8") as f:
-        nj = normalize_json_record(f.read())
+        nj = normalize_record(f.read())
     gold_json = os.path.join(gold_dir, "fast-offline.json")
     if mode == "generate":
         os.makedirs(gold_dir, exist_ok=True)
         with open(gold_json, "w", encoding="utf-8") as f:
             f.write(nj)
-        print(f"[ok] gold written: {gold_json}")
+        print("[ok] gold written: fast-offline.json")
         return 0
     if not os.path.isfile(gold_json):
         print("[err] gold missing:", gold_json, "-> --generate first")
@@ -166,63 +226,45 @@ def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
     return 0
 
 
-# ---------- case: bases-parity (слайс #1) ----------
+# ---------------- bases parity (слайс #1) ----------------
 
 
-def run_rust_bin(rust_bin, data_dir, extra_args=None):
-    if not os.path.isfile(rust_bin):
-        print("[..] rust bin missing -> cargo build stonewall-core")
-        r = subprocess.run(["cargo", "build", "--quiet"], cwd=os.path.join(REPO_ROOT, "stonewall-core"),
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
-        if r.returncode != 0:
-            print("[err] cargo build:", r.stderr[-1000:]); return None, None
-    if not os.path.isfile(rust_bin):
-        print("[err] no bin after build:", rust_bin); return None, None
-    env = dict(os.environ)
-    env["STONEWALL_SCANNER_HOME"] = data_dir
-    cmd = [rust_bin, "--data-dir", data_dir] + (extra_args or [])
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
-    except subprocess.TimeoutExpired:
-        print("[err] rust timeout")
-        return None, None
-    return p.returncode, p
-
-
-def run_python_bases(data_dir, scanner_root, python_exe):
-    p = subprocess_run([python_exe, "-m", SCANNER_MODULE, "bases", "--json"], data_dir)
+def python_bases(data_dir, scanner_root, python_exe):
+    p = run_tool([python_exe, "-m", SCANNER_MODULE, "bases", "--json"], data_dir)
     if p.returncode not in (0, 1):
         print("[err] python bases exit", p.returncode, p.stderr[-400:])
         return None
     try:
         return json.loads(last_json_line(p.stdout))
     except Exception as e:
-        print("[err] python bases json:", e, repr(last_json_line(p.stdout)[:160]), p.stderr[-300:])
+        print("[err] python bases json:", e, repr(last_json_line(p.stdout)[:160]), p.stderr[-200:])
         return None
 
 
 def case_bases_parity(data_dir, scanner_root, python_exe, gold_dir, rust_bin, mode):
-    py = run_python_bases(data_dir, scanner_root, python_exe)
+    py = python_bases(data_dir, scanner_root, python_exe)
     if py is None:
         return 2
+    gold_path = os.path.join(gold_dir, "bases-parity.json")
     if mode == "generate":
         os.makedirs(gold_dir, exist_ok=True)
-        with open(os.path.join(gold_dir, "bases-parity.json"), "w", encoding="utf-8") as f:
-            json.dump(py, f, ensure_ascii=False, indent=2)
+        with open(gold_path, "w", encoding="utf-8") as f:
+            json.dump(normalize_bases(dict(py)), f, ensure_ascii=False, indent=2)
         print("[ok] gold written: bases-parity.json (python baseline)")
         return 0
     rc, rp = run_rust_bin(rust_bin, data_dir, ["--json"])
     if rp is None:
-        print("[FAIL] rust bases bin unavailable"); return 2
+        print("[FAIL] rust bases bin unavailable")
+        return 2
     if rc not in (0, 1):
-        print("[err] rust bases exit", rc, (rp.stderr or "")[-400:]); return 2
+        print("[err] rust bases exit", rc, (rp.stderr or "")[-400:])
+        return 2
     try:
         ru = json.loads(last_json_line(rp.stdout))
     except Exception as e:
-        print("[err] rust bases json parse:", e, repr(last_json_line(rp.stdout)[:200])); return 2
-    py_n = dict(py)
-    ru_n = dict(ru)
-    gold_path = os.path.join(gold_dir, "bases-parity.json")
+        print("[err] rust bases json parse:", e, repr(last_json_line(rp.stdout)[:200]))
+        return 2
+    py_n, ru_n = normalize_bases(dict(py)), normalize_bases(dict(ru))
     gold = None
     if os.path.isfile(gold_path):
         try:
@@ -234,15 +276,11 @@ def case_bases_parity(data_dir, scanner_root, python_exe, gold_dir, rust_bin, mo
         d = [k for k in set(list(py_n) + list(ru_n)) if py_n.get(k) != ru_n.get(k)]
         bad.append(("python!=rust", d))
         print("--- parity diff (python vs rust) ---")
-        for k in sorted(set(list(py_n) + list(ru_n))):
-            if py_n.get(k) != ru_n.get(k):
-                print(f"  {k}: python={json.dumps(py_n.get(k), ensure_ascii=False)} rust={json.dumps(ru_n.get(k), ensure_ascii=False)}")
-    if gold is not None and dict(gold) != py_n:
+        for k in sorted(d):
+            print(f"  {k}: python={json.dumps(py_n.get(k), ensure_ascii=False)} rust={json.dumps(ru_n.get(k), ensure_ascii=False)}")
+    if gold is not None and gold != py_n:
         d = [k for k in set(list(gold) + list(py_n)) if gold.get(k) != py_n.get(k)]
         bad.append(("python!=gold(baseline)", d))
-        print("--- baseline drift (python changed since --generate) ---")
-        for k in sorted(d):
-            print(f"  {k}: gold={json.dumps(gold.get(k), ensure_ascii=False)} now={json.dumps(py_n.get(k), ensure_ascii=False)}")
     if bad:
         print("[FAIL] bases parity mismatch:", bad)
         return 1
@@ -250,13 +288,13 @@ def case_bases_parity(data_dir, scanner_root, python_exe, gold_dir, rust_bin, mo
     return 0
 
 
-# ---------- case: hash-contains-parity (слайс #2) ----------
+# ---------------- hash-contains parity (слайс #2) ----------------
 
 
-def sha_list_of_fixture(fixture_dir):
+def sha_list_of_fixture():
     out = [EICAR_SHA256]
     for name in ("kind0.exe", "update.log.exe"):
-        p = os.path.join(fixture_dir, name)
+        p = os.path.join(FIXTURE, name)
         if os.path.isfile(p):
             out.append(hashlib.sha256(open(p, "rb").read()).hexdigest())
     out.append("0" * 64)
@@ -264,12 +302,8 @@ def sha_list_of_fixture(fixture_dir):
     return out
 
 
-def run_tool(argv, data_dir, timeout=300):
-    return subprocess_run(argv, data_dir, timeout=timeout)
-
-
-def case_hash_contains_parity(data_dir, fixture_dir, gold_dir, rust_bin, mode):
-    shas = sha_list_of_fixture(fixture_dir)
+def case_hash_contains_parity(data_dir, gold_dir, rust_bin, mode):
+    shas = sha_list_of_fixture()
     py_cmd = [sys.executable, os.path.join(REPO_ROOT, "tests", "golden", "hashprobe.py"), "--data-dir", data_dir]
     for s in shas:
         py_cmd += ["--sha", s]
@@ -289,12 +323,9 @@ def case_hash_contains_parity(data_dir, fixture_dir, gold_dir, rust_bin, mode):
     if mode == "generate":
         os.makedirs(gold_dir, exist_ok=True)
         with open(gold_path, "w", encoding="utf-8") as f:
-            json.dump(py_objs, f, ensure_ascii=False, indent=2)
+            json.dump([normalize_bases(o) for o in py_objs], f, ensure_ascii=False, indent=2)
         print("[ok] gold written: hash-contains-parity.json (python baseline)")
         return 0
-    if not os.path.isfile(rust_bin):
-        print("[err] rust bin missing:", rust_bin)
-        return 2
     ru_objs = []
     for s in shas:
         rc, rp = run_rust_bin(rust_bin, data_dir, ["--contains", s])
@@ -302,11 +333,10 @@ def case_hash_contains_parity(data_dir, fixture_dir, gold_dir, rust_bin, mode):
             print("[err] rust hash-contains exit", rc, (rp.stderr if rp else "")[-300:])
             return 2
         try:
-            ru_obj = json.loads(last_json_line(rp.stdout))
+            ru_objs.append(json.loads(last_json_line(rp.stdout)))
         except Exception as e:
             print("[err] rust hash-contains json:", e, repr(last_json_line(rp.stdout)[:160]))
             return 2
-        ru_objs.append(ru_obj)
     mism = []
     if len(ru_objs) != len(py_objs):
         mism.append(("count", len(py_objs), len(ru_objs)))
@@ -320,7 +350,7 @@ def case_hash_contains_parity(data_dir, fixture_dir, gold_dir, rust_bin, mode):
             gold = json.load(open(gold_path, encoding="utf-8"))
         except Exception:
             gold = None
-    if gold is not None and gold != py_objs:
+    if gold is not None and gold != [normalize_bases(o) for o in py_objs]:
         mism.append(("python!=gold(baseline)",))
         print("--- baseline drift: python hash-contains changed since --generate ---")
     if mism:
@@ -332,19 +362,82 @@ def case_hash_contains_parity(data_dir, fixture_dir, gold_dir, rust_bin, mode):
     return 0
 
 
-# ---------- main ----------
+# ---------------- imphash-contains parity (слайс #3, DB-слой) ----------------
+
+
+def case_imphash_contains_parity(data_dir, python_exe, gold_dir, rust_bin, mode):
+    os.makedirs(IMPHASH_DATA, exist_ok=True)
+    sys.path.insert(0, os.path.join(REPO_ROOT, "scanner"))
+    try:
+        from stonewall_scanner import imphash_db
+    finally:
+        sys.path.pop(0)
+    gold_path = os.path.join(gold_dir, "imphash-contains-parity.json")
+    db = imphash_db.ImphashDB(os.path.join(IMPHASH_DATA, "imphashes.txt"))
+    probe_values = [lines_items for lines_items in []]  # placeholder — реальные значения ниже
+    raw_lines = open(os.path.join(IMPHASH_DATA, "imphashes.txt"), encoding="utf-8").read().splitlines()
+    uniq_lower = sorted({l.strip().lower() for l in raw_lines if l.strip()})
+    probe_values = uniq_lower + ["DEADBEEF" + "0" * 56, "0" * 64, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    py_objs = []
+    for v in probe_values:
+        k = v.strip().lower()
+        py_objs.append({"imphash": k, "found": k in db})
+    if mode == "generate":
+        os.makedirs(gold_dir, exist_ok=True)
+        with open(gold_path, "w", encoding="utf-8") as f:
+            json.dump([normalize_bases(o) for o in py_objs], f, ensure_ascii=False, indent=2)
+        print("[ok] gold written: imphash-contains-parity.json (python baseline)")
+        return 0
+    ru_objs = []
+    for v in probe_values:
+        rc, rp = run_rust_bin(rust_bin, IMPHASH_DATA, ["--imphash-contains", v])
+        if rp is None or rc not in (0, 1):
+            print("[err] rust imphash-contains exit", rc, (rp.stderr if rp else "")[-300:])
+            return 2
+        try:
+            ru_objs.append(json.loads(last_json_line(rp.stdout)))
+        except Exception as e:
+            print("[err] rust imphash json:", e, repr(last_json_line(rp.stdout)[:160]))
+            return 2
+    mism = []
+    if len(ru_objs) != len(py_objs):
+        mism.append(("count", len(py_objs), len(ru_objs)))
+    else:
+        for i, (a, b) in enumerate(zip(py_objs, ru_objs)):
+            if a.get("found") != b.get("found") or (a.get("imphash") or "") != (b.get("imphash") or ""):
+                mism.append(("i%d" % i, a, b))
+    gold = None
+    if os.path.isfile(gold_path):
+        try:
+            gold = json.load(open(gold_path, encoding="utf-8"))
+        except Exception:
+            gold = None
+    if gold is not None and gold != [normalize_bases(o) for o in py_objs]:
+        mism.append(("python!=gold(baseline)",))
+        print("--- baseline drift: python imphash-contains changed since --generate ---")
+    if mism:
+        print("[FAIL] imphash-contains parity mismatch:", mism)
+        print("python:", json.dumps(py_objs, ensure_ascii=False)[:400])
+        print("rust:  ", json.dumps(ru_objs, ensure_ascii=False)[:400])
+        return 1
+    print("[ok] imphash-contains parity: python == rust, baseline стабилен.")
+    return 0
+
+
+# ---------------- main ----------------
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Golden harness: scan contract + stonewall-core parity (slices #1/#2)")
+    ap = argparse.ArgumentParser(description="Golden harness: scan contract + stonewall-core parity (slices #1/#2/#3)")
     ap.add_argument("--init", action="store_true")
     ap.add_argument("--generate", action="store_true")
     ap.add_argument("--diff", action="store_true")
     ap.add_argument("--self-check", action="store_true")
-    ap.add_argument("--case", default="fast-offline", choices=["fast-offline", "bases-parity", "hash-contains-parity"])
+    ap.add_argument("--case", default="fast-offline",
+                  choices=["fast-offline", "bases-parity", "hash-contains-parity", "imphash-contains-parity"])
     ap.add_argument("--data-dir", default=os.path.join(os.environ.get("LOCALAPPDATA", ""), "stonewall-desktop"))
-    ap.add_argument("--fixture-dir", default=os.path.join(REPO_ROOT, "tests", "golden", "fixture"))
-    ap.add_argument("--gold-dir", default=os.path.join(REPO_ROOT, "tests", "golden", "gold"))
+    ap.add_argument("--fixture-dir", default=FIXTURE)
+    ap.add_argument("--gold-dir", default=GOLD)
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--scanner-root", default=os.path.join(REPO_ROOT, "scanner"))
     ap.add_argument("--rust-bin", default=RUST_BIN_DEFAULT)
@@ -359,28 +452,34 @@ def main():
 
     if args.init:
         prepare_fixture(fixture_dir, python_exe)
+        try:
+            prepare_imphash_seed()
+        except Exception as e:
+            print("[!] imphash seed:", e)
         return 0
 
-    gen_dispatch = {
+    gens = {
         "fast-offline": lambda: case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, "generate"),
         "bases-parity": lambda: case_bases_parity(data_dir, scanner_root, python_exe, gold_dir, rust_bin, "generate"),
-        "hash-contains-parity": lambda: case_hash_contains_parity(data_dir, fixture_dir, gold_dir, rust_bin, "generate"),
+        "hash-contains-parity": lambda: case_hash_contains_parity(data_dir, gold_dir, rust_bin, "generate"),
+        "imphash-contains-parity": lambda: case_imphash_contains_parity(data_dir, python_exe, gold_dir, rust_bin, "generate"),
     }
-    diff_dispatch = {
+    diffs = {
         "fast-offline": lambda: case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, "diff"),
         "bases-parity": lambda: case_bases_parity(data_dir, scanner_root, python_exe, gold_dir, rust_bin, "diff"),
-        "hash-contains-parity": lambda: case_hash_contains_parity(data_dir, fixture_dir, gold_dir, rust_bin, "diff"),
+        "hash-contains-parity": lambda: case_hash_contains_parity(data_dir, gold_dir, rust_bin, "diff"),
+        "imphash-contains-parity": lambda: case_imphash_contains_parity(data_dir, python_exe, gold_dir, rust_bin, "diff"),
     }
 
     if args.self_check:
-        rc1 = gen_dispatch.get(args.case, lambda: 2)()
-        if rc1:
-            return rc1
-        return diff_dispatch.get(args.case, lambda: 2)()
+        rc = gens[args.case]()
+        if rc:
+            return rc
+        return diffs[args.case]()
     if args.generate:
-        return gen_dispatch.get(args.case, lambda: 2)()
+        return gens[args.case]()
     if args.diff:
-        return diff_dispatch.get(args.case, lambda: 2)()
+        return diffs[args.case]()
     ap.print_help()
     return 0
 

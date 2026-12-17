@@ -10,16 +10,23 @@ fn main() {
     let mut data_arg: Option<String> = None;
     let mut json_mode = true;
     let mut contains: Option<String> = None;
+    let mut imphash_contains: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--data-dir" => data_arg = args.next(),
             "--json" => json_mode = true,
             "--contains" => contains = args.next(),
+            "--imphash-contains" => imphash_contains = args.next(),
             _ => {}
         }
     }
     let dir = data_dir(data_arg.as_deref());
+    if let Some(v) = imphash_contains {
+        let found = stonewall_core::imphashes_contains(&dir, &v);
+        println!("{}", serde_json::to_string(&serde_json::json!({"imphash": v.trim().to_lowercase(), "found": found})).expect("json"));
+        return;
+    }
     if let Some(sha) = contains {
         let found = hashes_contains(&dir, &sha);
         println!("{}", serde_json::to_string(&serde_json::json!({"found": found, "sha": sha.to_lowercase()})).expect("json"));

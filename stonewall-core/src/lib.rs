@@ -69,8 +69,12 @@ fn hashdb_count(dir: &Path) -> u64 {
 }
 
 fn imphash_count(dir: &Path) -> u64 {
+    imphashes_load(dir).len() as u64
+}
+
+pub fn imphashes_load(dir: &Path) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
     let path = dir.join(IMPHASH_FILE);
-    let mut seen: HashSet<String> = HashSet::new();
     if let Ok(f) = std::fs::File::open(&path) {
         for line in BufReader::new(f).lines().flatten() {
             let t = line.trim().to_lowercase();
@@ -79,7 +83,17 @@ fn imphash_count(dir: &Path) -> u64 {
             }
         }
     }
-    seen.len() as u64
+    seen
+}
+
+/// Слайс #3 (DB-слой imphash, файл `imphashes.txt` общий с Python `ImphashDB`): `contains` с set-семантикой
+/// (дубли/регистр одной строкой), lowercase-ключ как `imphash_db.learn`.
+pub fn imphashes_contains(dir: &Path, imphash: &str) -> bool {
+    let key = imphash.trim().to_lowercase();
+    if key.is_empty() {
+        return false;
+    }
+    imphashes_load(dir).contains(&key)
 }
 
 fn error_detail(dir: &Path, hash_count: u64, rules_count: u64) -> String {
