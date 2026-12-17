@@ -77,11 +77,87 @@ fn save_key(field: String, value: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn check_bases() -> Result<setup::BasesAvailability, String> {
+async fn check_bases(engine: Option<String>) -> Result<setup::BasesAvailability, String> {
+    let engine_name = engine.unwrap_or_else(|| std::env::var("STONEWALL_BASES_ENGINE").unwrap_or_else(|_| "py".to_string()));
+    let data_dir = setup::data_dir();
+
+    if engine_name == "rust" {
+        if let Some(bin) = stonewall_core_bases_exe() {
+            if let Some(report) = try_rust_bases_report(&bin, &data_dir) {
+                return Ok(report);
+            }
+        }
+        let fallback_note = "[bases engine=rust: bin stonewall-core-bases не найден или не ответил — python-проба]".to_string();
+        let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
+        let base = tauri::async_runtime::spawn_blocking(move || {
+            let mut r = setup::check_bases(&python);
+            if let Ok(ref mut rep) = r {
+                if rep.detail.is_empty() {
+                    rep.detail = fallback_note.clone();
+                } else {
+                    rep.detail = format!("{fallback_note} {}", rep.detail);
+                }
+            }
+            r
+        })
+        .await
+        .map_err(|error| format!("Задача проверки баз прервана: {error}"))?;
+        return base;
+    }
+
     let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
     tauri::async_runtime::spawn_blocking(move || setup::check_bases(&python))
         .await
         .map_err(|error| format!("Задача проверки баз прервана: {error}"))?
+}
+
+/// Поиск `stonewall-core-bases.exe`: env STONEWALL_CORE_BASES_EXE → рядом с процессом → repo `stonewall-core/target/debug` (dev).
+fn stonewall_core_bases_exe() -> Option<std::path::PathBuf> {
+    if let Ok(v) = std::env::var("STONEWALL_CORE_BASES_EXE") {
+        if !v.is_empty() {
+            return Some(std::path::PathBuf::from(v));
+        }
+    }
+    if let Ok(mut exe) = std::env::current_exe() {
+        exe.pop();
+        let cand = exe.join("stonewall-core-bases.exe");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let mut repo = std::env::current_dir().ok()?;
+    repo.push("stonewall-core");
+    repo.push("target");
+    repo.push("debug");
+    repo.push("stonewall-core-bases.exe");
+    if repo.is_file() {
+        return Some(repo);
+    }
+    None
+}
+
+/// Запуск rust-бинаря (тот же JSON-контракт, что `bases --json`) и разбор последней JSON-строки.
+fn try_rust_bases_report(bin: &std::path::Path, data_dir: &std::path::Path) -> Option<setup::BasesAvailability> {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args(["--data-dir", &data_dir.to_string_lossy(), "--json"]);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let last = text.lines().last()?.trim();
+    let v: serde_json::Value = serde_json::from_str(last).ok()?;
+    let obj = v.as_object()?;
+    let report = setup::BasesAvailability {
+        ok: obj.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+        hashdb_count: obj.get("hashdb").and_then(|x| x.as_u64()).unwrap_or(0),
+        rules_count: obj.get("rules").and_then(|x| x.as_u64()).unwrap_or(0),
+        imphashes_count: obj.get("imphashes").and_then(|x| x.as_u64()).unwrap_or(0),
+        updated: obj.get("updated").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        detail: obj.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+    };
+    Some(report)
 }
 
 #[tauri::command]

@@ -58,6 +58,7 @@ def normalize_record(raw):
     if isinstance(obj, dict):
         obj.pop("processes", None)
         obj.pop("autoruns", None)
+        obj.pop("stats", None)
         s = json.dumps(obj, ensure_ascii=False, indent=2)
     else:
         s = normalize_text(raw)

@@ -295,6 +295,7 @@ pub struct BasesAvailability {
     pub ok: bool,
     pub hashdb_count: u64,
     pub rules_count: u64,
+    pub imphashes_count: u64,
     pub updated: String,
     pub detail: String,
 }
@@ -322,6 +323,7 @@ pub fn check_bases(python: &PythonInstall) -> Result<BasesAvailability, String> 
         ok: false,
         hashdb_count: 0,
         rules_count: 0,
+        imphashes_count: 0,
         updated: String::new(),
         detail: String::new(),
     };

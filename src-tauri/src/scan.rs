@@ -29,6 +29,9 @@ pub struct ScanOptions {
     #[serde(default)]
     pub offline: bool,
     #[serde(default)]
+    #[allow(dead_code)]
+    pub engine_bases: String,
+    #[serde(default)]
     pub memory: bool,
     #[serde(default)]
     pub incremental: bool,
