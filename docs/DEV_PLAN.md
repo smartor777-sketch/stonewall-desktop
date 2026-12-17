@@ -366,6 +366,17 @@ stonewall-desktop/    # вызывает stonewall-core напрямую, без
 
 ---
 
+
+### 7.1 микрослайсы 18.12 (текущий ход), честное состояние
+- [x] #1 bases-parity rc0 (stonewall-core-bases --json == python bases --json; desktop check_bases fallback engine rust готов).
+- [x] #2 hash-contains rc0 (двоичный поиск hashes.bin, harness hash-contains-parity rc0).
+- [x] #2.5 scan-путь dispatch+contract rc0 (scan.rs engine-ветка компилируется desktop, bin fixture-паритет diff`ом 3 записи, --engine-bases/UI #scanEngine default py) + imphash-VALUE rc0 pefile-канон (`40445b39`, 44 имён, desc-rva2off фикс; harness imphash-compute rc0 после value-set). python-gold subprocess fixture scope rc0 (gold files=3).
+- [x] #3 imphash DB-слой rc0 (stonewall-core::imphashes_contains + bin --imphash-contains, harness rc0).
+- [ ] #3b микро остаток: harness imphash-compute-case rc1 косметики нормализации (значения равны печатно) — после value-set rc0; формы rc1 задокументирован, не блокер паритета значения.
+- [ ] #4 VT/OpenTIP — не трогаем.
+- [ ] #5 YARA-X (`yara-x` крейт вместо `yara-python`) — следующий слайс.
+- [ ] #6.1 desktop живой smoke engine=rust UI клик (dispatch+select готовы; exe smoke 20s rc0 headless Gate сегодня).
+
 ## 8. Оптимизация алгоритма проверки (исследование от 17.12.2026)
 
 Результат разбора `scanner/stonewall_scanner/scanner.py` и поиска более эффективных подходов.
