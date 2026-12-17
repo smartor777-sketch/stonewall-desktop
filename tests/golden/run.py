@@ -182,9 +182,11 @@ def prepare_imphash_seed():
 
 
 def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
+    scan_py_data = os.path.join(REPO_ROOT, "tests", "golden", "scan_data")
     env = dict(os.environ)
-    env["STONEWALL_SCANNER_HOME"] = data_dir
+    env["STONEWALL_SCANNER_HOME"] = scan_py_data
     env["PYTHONPATH"] = scanner_root
+    env["STONEWALL_SCANNER_PATHS_ONLY"] = "1"
     cmd = [python_exe, "-m", SCANNER_MODULE, "scan", fixture_dir,
            "--fast", "--offline", "--no-vt", "--no-memory", "--no-open", "--incremental", "--paths-only"]
     print("[run] " + " ".join(cmd))
@@ -197,7 +199,7 @@ def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
         print("[err] scan exit code", p.returncode)
         print(p.stdout[-1000:]); print(p.stderr[-500:])
         return 2
-    json_path = newest_report(data_dir, ".json")
+    json_path = newest_report(scan_py_data, ".json")
     if not json_path:
         print("[err] no report JSON")
         print(p.stdout[-1000:])

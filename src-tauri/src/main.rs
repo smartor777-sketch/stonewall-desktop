@@ -113,30 +113,8 @@ async fn check_bases(engine: Option<String>) -> Result<setup::BasesAvailability,
 
 /// Поиск `stonewall-core-bases.exe`: env STONEWALL_CORE_BASES_EXE → рядом с процессом → repo `stonewall-core/target/debug` (dev).
 fn stonewall_core_bases_exe() -> Option<std::path::PathBuf> {
-    if let Ok(v) = std::env::var("STONEWALL_CORE_BASES_EXE") {
-        if !v.is_empty() {
-            return Some(std::path::PathBuf::from(v));
-        }
-    }
-    if let Ok(mut exe) = std::env::current_exe() {
-        exe.pop();
-        let cand = exe.join("stonewall-core-bases.exe");
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    let mut repo = std::env::current_dir().ok()?;
-    repo.push("stonewall-core");
-    repo.push("target");
-    repo.push("debug");
-    repo.push("stonewall-core-bases.exe");
-    if repo.is_file() {
-        return Some(repo);
-    }
-    None
+    setup::stonewall_core_exe("bases")
 }
-
-/// Запуск rust-бинаря (тот же JSON-контракт, что `bases --json`) и разбор последней JSON-строки.
 fn try_rust_bases_report(bin: &std::path::Path, data_dir: &std::path::Path) -> Option<setup::BasesAvailability> {
     let mut cmd = std::process::Command::new(bin);
     cmd.creation_flags(CREATE_NO_WINDOW);

@@ -302,6 +302,25 @@ pub struct BasesAvailability {
 
 /// Проверяет доступность баз «по API»: запускает `python -m stonewall_scanner bases --json`,
 /// который реально открывает базы (хеша + правила) и считает их, а не просто смотрит папку/ключи.
+/// Бинарь stonewall-core (слайс #1/#2.5): bases | scan | --imphash-of. Пути: env STONEWALL_CORE_BASES_EXE / STONEWALL_CORE_SCAN_EXE,
+/// рядом с exe процесса, repo `stonewall-core\target\debug`. Имя: `name` = "bases" | "scan".
+pub fn stonewall_core_exe(name: &str) -> Option<std::path::PathBuf> {
+    let var = if name == "scan" { "STONEWALL_CORE_SCAN_EXE" } else { "STONEWALL_CORE_BASES_EXE" };
+    if let Ok(v) = std::env::var(var) { if !v.is_empty() { return Some(std::path::PathBuf::from(v)); } }
+    if let Ok(mut exe) = std::env::current_exe() {
+        exe.pop();
+        let cand = exe.join(format!("stonewall-core-{name}.exe"));
+        if cand.is_file() { return Some(cand); }
+    }
+    let mut repo = std::env::current_dir().ok()?;
+    repo.push("stonewall-core");
+    repo.push("target");
+    repo.push("debug");
+    repo.push(format!("stonewall-core-{name}.exe"));
+    if repo.is_file() { return Some(repo); }
+    None
+}
+
 pub fn check_bases(python: &PythonInstall) -> Result<BasesAvailability, String> {
     let scanner_root = scanner_dir();
     if !scanner_root.join("stonewall_scanner").join("__main__.py").is_file() {

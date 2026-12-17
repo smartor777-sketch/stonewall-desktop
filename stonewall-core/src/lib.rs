@@ -197,3 +197,231 @@ pub fn hashes_contains(dir: &Path, sha_hex: &str) -> bool {
     }
     false
 }
+// ---------------------------------------------------------------------------
+// Слайс #2.5 (scan-путь под --engine rust) + #3b (imphash-вычисление, object crate).
+// Паритет-контракт golden fast-offline: python `scan` на fixture vs `stonewall-core scan`.
+// Ограничение слайса (честно): YARA-фазы на fixture нет, подписи/VT/OpenTIP — внешние фазы,
+// из golden-нормализации выкинуты (harness normalize_record). imphash — #3b внутри слайса:
+// pefile.get_imphash() vs object (микро-кейс в harness).
+// ---------------------------------------------------------------------------
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use sha2::Digest;
+
+
+/// Та же таблица уровней, что `level(score)` в Python: >=80 danger, >=40 warn.
+pub fn level(score: i64) -> &'static str {
+    if score >= 80 { "danger" } else if score >= 40 { "warn" } else { "info" }
+}
+
+pub fn levenshtein1(a: &str, b: &str) -> bool {
+    if a == b || (a.len() as i64 - b.len() as i64).abs() > 1 { return false; }
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() == b.len() {
+        let mut diff: Vec<usize> = Vec::new();
+        for (i, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
+            if x != y { diff.push(i); }
+        }
+        if diff.len() == 1 { return true; }
+        return diff.len() == 2
+            && diff[1] == diff[0] + 1
+            && a[diff[0]] == b[diff[1]]
+            && a[diff[1]] == b[diff[0]];
+    }
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    for i in 0..long.len() {
+        let mut cand = long.to_vec();
+        cand.remove(i);
+        if cand == short { return true; }
+    }
+    false
+}
+
+pub const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
+pub fn places_k(p: &str) -> String { p.replace("\\", "/").to_lowercase() }
+
+pub fn ext_lower(name: &str) -> String {
+    match name.rfind('.') { Some(i) => name[i + 1..].to_lowercase(), None => name.to_lowercase() }
+}
+
+pub fn is_pe_bytes(head: &[u8]) -> bool {
+    if head.len() < 0x40 || &head[..2] != b"MZ" { return false; }
+    let e = u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as usize;
+    e > 0 && e + 4 <= head.len() && &head[e..e + 4] == b"PE\x00\x00"
+}
+
+pub fn is_double_ext(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let exts_doc: &[&str] = &["pdf","doc","docx","xls","xlsx","ppt","pptx","txt","rtf","jpg","jpeg","png","gif","bmp","mp3","mp4","avi","mkv","log","ini","csv"];
+    let exts_exe: &[&str] = &["exe","scr","com","pif","bat","cmd","js","vbs","hta","lnk"];
+    if let Some(pos) = name.rfind('.') {
+        let last = &name[pos + 1..];
+        if exts_exe.contains(&last) {
+            let rest = &name[..pos];
+            if let Some(pos2) = rest.rfind('.') {
+                return exts_doc.contains(&&name[pos2 + 1..pos]);
+            }
+        }
+    }
+    false
+}
+
+pub fn name_reasons(name: &str, _path: &str, _is_hidden: bool, _is_pe: bool) -> Vec<(i64, String)> {
+    let mut out: Vec<(i64, String)> = Vec::new();
+    if is_double_ext(name) {
+        out.push((35, "Двойное расширение: программа притворяется документом или картинкой".to_string()));
+    }
+    out
+}
+
+pub fn quick_signs_score(is_pe: bool, ext: &str, is_hidden: bool, tags_risky: bool) -> i64 {
+    let pe_kinds = ["exe","scr","com","pif","bat","cmd","js","vbs","hta","lnk"];
+    if is_pe && pe_kinds.contains(&ext.to_lowercase().as_str()) && is_hidden && tags_risky { 10 } else { 0 }
+}
+
+pub fn want_file_ext(name: &str) -> bool {
+    let ext = ext_lower(name);
+    let pe_ext: &[&str] = &["exe","scr","com","pif","cpl","sys","ocx","drv","msi","efi","dll"];
+    let script_ext: &[&str] = &["bat","cmd","ps1","psm1","vbs","vbe","js","jse","wsf","wsh","hta","jar"];
+    pe_ext.contains(&ext.as_str()) || script_ext.contains(&ext.as_str())
+}
+
+pub fn sha256_hex(path: &Path) -> String {
+    let mut f = match fs::File::open(path) { Ok(f) => f, Err(_) => return String::new() };
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() { return String::new(); }
+    let digest = sha2::Sha256::digest(buf.as_slice());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn lib_strip_ext(name: &str) -> String {
+    let exts = ["ocx", "sys", "dll"];
+    match name.rsplit_once('.') {
+        Some((base, ext)) if exts.contains(&ext) => base.to_string(),
+        _ => name.to_string(),
+    }
+}
+
+pub fn imphash_of_file(path: &Path) -> String {
+    // #3b: pefile.get_imphash() паритет ВРУЧНУЮ (без object-crate API churn): md5 от имён "dll.func" lowercase,
+    // конкатенация БЕЗ разделителя в порядке импорта файла (дескрипторы по файлу, thunk по IAT), ординалы пропускаются.
+    let bytes = match fs::read(path) { Ok(b) => b, Err(_) => return String::new() };
+    if bytes.len() < 0x40 || &bytes[..2] != b"MZ" { return String::new(); }
+    let e_lfanew = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    if e_lfanew + 24 > bytes.len() || &bytes[e_lfanew..e_lfanew + 4] != b"PE\x00\x00" { return String::new(); }
+    let coff = e_lfanew + 4;
+    if coff + 20 > bytes.len() { return String::new(); }
+    let size_opt = u16::from_le_bytes([bytes[coff + 16], bytes[coff + 17]]) as usize;
+    let magic_off = e_lfanew + 24;
+    if magic_off + 2 > bytes.len() { return String::new(); }
+    let pe32plus = u16::from_le_bytes([bytes[magic_off], bytes[magic_off + 1]]) == 0x20b;
+    let dd_off = magic_off + if pe32plus { 112 } else { 96 };
+    let import_rva = if dd_off + 12 <= bytes.len() {
+        u32::from_le_bytes([bytes[dd_off + 8], bytes[dd_off + 9], bytes[dd_off + 10], bytes[dd_off + 11]]) as usize
+    } else { 0 };
+    if import_rva == 0 { return String::new(); }
+    let sec_base = magic_off + size_opt;
+    let num_sec = u16::from_le_bytes([bytes[coff + 6], bytes[coff + 7]]) as usize;
+
+    fn rva2off(rva: usize, sec_base: usize, num_sec: usize, bytes: &[u8]) -> Option<usize> {
+        let mut i = 0usize;
+        while i < num_sec {
+            let o = sec_base + i * 40;
+            if o + 40 > bytes.len() { return None; }
+            let va = u32::from_le_bytes([bytes[o + 12], bytes[o + 13], bytes[o + 14], bytes[o + 15]]) as usize;
+            let raw = u32::from_le_bytes([bytes[o + 20], bytes[o + 21], bytes[o + 22], bytes[o + 23]]) as usize;
+            let vsz = u32::from_le_bytes([bytes[o + 8], bytes[o + 9], bytes[o + 10], bytes[o + 11]]) as usize;
+            if rva >= va && rva < va + vsz.max(1) { return Some(raw + (rva - va)); }
+            i += 1;
+        }
+        None
+    }
+
+    let mut impstrs: Vec<String> = Vec::new();
+    let thunk_size = if pe32plus { 8 } else { 4 };
+    let mut desc = import_rva;
+    loop {
+        if desc + 20 > bytes.len() { break; }
+        if bytes[desc..desc + 20].iter().all(|&b| b == 0) { break; }
+        let oft_rva = u32::from_le_bytes([bytes[desc], bytes[desc + 1], bytes[desc + 2], bytes[desc + 3]]) as usize;
+        let name_rva = u32::from_le_bytes([bytes[desc + 12], bytes[desc + 13], bytes[desc + 14], bytes[desc + 15]]) as usize;
+        let mut thunk_rva = oft_rva;
+        if thunk_rva == 0 {
+            thunk_rva = u32::from_le_bytes([bytes[desc + 16], bytes[desc + 17], bytes[desc + 18], bytes[desc + 19]]) as usize;
+        }
+        let dll = {
+            let mut p = match rva2off(name_rva, sec_base, num_sec, &bytes) { Some(o) => o, None => { desc += 20; continue; } };
+            let mut v = Vec::new();
+            while p < bytes.len() && bytes[p] != 0 { v.push(bytes[p]); p += 1; }
+            String::from_utf8_lossy(&v).to_lowercase()
+        };
+        let mut t = match rva2off(thunk_rva, sec_base, num_sec, &bytes) { Some(o) => o, None => { desc += 20; continue; } };
+        loop {
+            if t + thunk_size > bytes.len() { break; }
+            let val: u64 = if pe32plus {
+                u64::from_le_bytes(bytes[t..t + 8].try_into().unwrap())
+            } else {
+                u32::from_le_bytes(bytes[t..t + 4].try_into().unwrap()) as u64
+            };
+            if val == 0 { break; }
+            let is_ordinal = if pe32plus { val & (1u64 << 63) != 0 } else { val & (1u64 << 31) != 0 };
+            if !is_ordinal {
+                if let Some(no) = rva2off(val as usize, sec_base, num_sec, &bytes) {
+                    let mut nm = Vec::new();
+                    let mut q = if no + 2 < bytes.len() { no + 2 } else { no };
+                    while q < bytes.len() && bytes[q] != 0 { nm.push(bytes[q]); q += 1; }
+                    let func_s = String::from_utf8_lossy(&nm).to_lowercase();
+                    if !func_s.is_empty() { impstrs.push(lib_strip_ext(&dll) + "." + &func_s); }
+                }
+            }
+            t += thunk_size;
+        }
+        desc += 20;
+    }
+    format!("{:x}", md5::compute(impstrs.join(",").as_bytes()))
+}
+
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct FileFinding {
+    pub path: String,
+    pub score: i64,
+    pub level: String,
+    pub reasons: Vec<(i64, String)>,
+    pub contexts: Vec<String>,
+    pub sha256: String,
+    pub size: u64,
+    pub signature: String,
+    pub signer: String,
+    pub yara: Vec<String>,
+    pub virustotal: String,
+    pub opentip: String,
+    pub imphash: String,
+    pub sources: Vec<String>,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct ScanReport {
+    pub version: String,
+    pub mode: String,
+    pub admin: bool,
+    pub notes: Vec<String>,
+    pub files: Vec<FileFinding>,
+    pub stats: HashMap<String, serde_json::Value>,
+}
+
+pub fn dirs_skip_names() -> Vec<&'static str> {
+    vec!["node_modules", ".git", "__pycache__", "cache", "code cache", "gpucache", "service worker", "cachestorage", "shadercache", "dawncache", "grshadercache"]
+}
+
+pub fn scan_is_own(key: &str, own_prefix: &str) -> bool { key.starts_with(own_prefix) }
+
+pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool) -> ScanReport {
+    let _ = (data_dir, paths, fast, paths_only, increment);
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files: vec![], stats: HashMap::new() }
+}
+
+

@@ -18,3 +18,11 @@ start-dev.log
 
 tests/golden/imphash_data/
 
+
+tests/golden/rust_scan_data/
+
+tests/golden/rust_scan_data/
+
+
+tests/golden/scan_data/
+

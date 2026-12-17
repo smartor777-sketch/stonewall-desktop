@@ -801,7 +801,8 @@ class Scanner:
 
     def scan_roots(self):
         roots = []
-        if getattr(self.args, "paths_only", False):
+        paths_only = getattr(self.args, "paths_only", False) or os.environ.get("STONEWALL_SCANNER_PATHS_ONLY") == "1"
+        if paths_only:
             roots += self.args.paths or []
             seen, out = set(), []
             for r in roots[:]:

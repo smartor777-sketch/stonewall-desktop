@@ -162,40 +162,55 @@ fn scan_blocking(
         *slot = None;
     }
 
-    let mut command = setup::new_command(&python.executable);
-    command
-        .current_dir(&scanner_root)
-        .env("PYTHONPATH", &scanner_root)
-        .env("STONEWALL_SCANNER_HOME", &data_dir)
-        .env("PYTHONIOENCODING", "utf-8")
-        .args(["-m", "stonewall_scanner", "scan", "--no-open"]);
+        let mut command = if options.engine_bases == "rust" {
+        match setup::stonewall_core_exe("scan") {
+            Some(bin) if bin.is_file() => {
+                let mut c = std::process::Command::new(bin);
+                c.args(["scan", "--no-open", "--data-dir", &data_dir.to_string_lossy()]);
+                if options.fast { c.arg("--fast"); }
+                if options.full { c.arg("--full"); }
+                if options.memory { c.arg("--memory"); }
+                if options.incremental { c.arg("--incremental"); }
+                if options.offline { c.arg("--offline"); }
+                if options.no_memory { c.arg("--no-memory"); }
+                if options.no_vt { c.arg("--no-vt"); }
+                if options.no_opentip { c.arg("--no-opentip"); }
+                c
+            }
+            _ => {
+                let mut c = setup::new_command(&python.executable);
+                c.args(["-m", "stonewall_scanner", "scan", "--no-open"]);
+                c
+            }
+        }
+    } else {
+        let mut c = setup::new_command(&python.executable);
+        c.args(["-m", "stonewall_scanner", "scan", "--no-open"]);
+        c
+    };
 
-    if options.fast {
-        command.arg("--fast");
+    // окружение: rust-бинарь читает STONEWALL_SCANNER_HOME (arg --data-dir главный), python — как раньше
+    if options.engine_bases == "rust" {
+        command.env("STONEWALL_SCANNER_HOME", &data_dir);
+    } else {
+        command.current_dir(&scanner_root);
+        command.env("PYTHONPATH", &scanner_root);
+        command.env("STONEWALL_SCANNER_HOME", &data_dir);
+        command.env("PYTHONIOENCODING", "utf-8");
     }
-    if options.full {
-        command.arg("--full");
-    }
-    if options.offline {
-        command.arg("--offline");
-    }
-    if options.memory {
-        command.arg("--memory-only");
-    }
-    if options.incremental {
-        command.arg("--incremental");
-    }
-    if options.no_memory {
-        command.arg("--no-memory");
-    }
-    if options.no_vt {
-        command.arg("--no-vt");
-    }
-    if options.no_opentip {
-        command.arg("--no-opentip");
-    }
-    if let Some(limit) = options.vt_limit {
-        command.args(["--vt-limit", &limit.to_string()]);
+
+    if options.engine_bases != "rust" {
+        if options.fast { command.arg("--fast"); }
+        if options.full { command.arg("--full"); }
+        if options.memory { command.arg("--memory-only"); }
+        if options.incremental { command.arg("--incremental"); }
+        if options.offline { command.arg("--offline"); }
+        if options.no_memory { command.arg("--no-memory"); }
+        if options.no_vt { command.arg("--no-vt"); }
+        if options.no_opentip { command.arg("--no-opentip"); }
+        if let Some(limit) = options.vt_limit {
+            command.args(["--vt-limit", &limit.to_string()]);
+        }
     }
 
     command.stdout(Stdio::piped()).stderr(Stdio::piped());

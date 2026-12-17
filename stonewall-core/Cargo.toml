@@ -12,6 +12,13 @@ path = "src/lib.rs"
 name = "stonewall-core-bases"
 path = "src/bin/bases.rs"
 
+[[bin]]
+name = "stonewall-core-scan"
+path = "src/bin/scan.rs"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+object = "0.36"
+md5 = "0.7"
+sha2 = "0.10"
