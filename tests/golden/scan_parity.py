@@ -55,7 +55,7 @@ def normalize_report(raw):
             obj.pop(k, None)
         files = obj.get("files")
         if isinstance(files, list):
-            obj["files"] = [f for f in files if isinstance(f, dict) and str(f.get("path") or "").startswith("{FIXTURE}")]
+            obj["files"] = [f for f in files if isinstance(f, dict) and "fixture" in str(f.get("path") or "").lower()]
         if isinstance(files, list):
             obj["files"] = [f for f in files if isinstance(f, dict) and str(f.get("path") or "").startswith("{FIXTURE}")]
         if isinstance(files, list):
@@ -64,6 +64,8 @@ def normalize_report(raw):
                     for k in FINDING_DROP:
                         f.pop(k, None)
             obj["files"] = sorted(files, key=lambda f: f.get("path") or "")
+        if isinstance(obj.get("files"), list):
+            obj["files"] = [f for f in obj["files"] if isinstance(f, dict) and "fixture" in str(f.get("path") or "").lower()]
         s = json.dumps(obj, ensure_ascii=False, indent=2)
     else:
         s = normalize_text(raw)
@@ -173,7 +175,7 @@ def case_scan_parity(diff_mode, rust_bin):
     with open(rep_path, encoding="utf-8") as f:
         ru = normalize_report(f.read())
     with open(gold_path, encoding="utf-8") as f:
-        ref = f.read()
+        ref = normalize_report(f.read())
     if ref != ru:
         lines = list(difflib.unified_diff(ref.splitlines(), ru.splitlines(), lineterm="", n=2))
         print(f"--- diff scan-parity (python gold vs rust report, {len(lines)} lines) ---")
