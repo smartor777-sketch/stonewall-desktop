@@ -455,7 +455,8 @@ async function runScan(options) {
     showScanMessage(t('scanOnlyInApp'), 'warn');
     return;
   }
-  const opts = Object.assign({ incremental: true, engineBases: "py" }, options || {});
+  const engNode = document.getElementById("scanEngine");
+  const opts = Object.assign({ incremental: true, engineBases: (engNode && engNode.value) || "py" }, options || {});
 
   stonewallLogLines = [];
   stonewallFindingsFilter = 'all';

@@ -118,6 +118,10 @@
             <button id="scanFast" type="button" data-requires-tauri data-i18n="scanFast">Быстрая проверка</button>
             <button id="scanFull" type="button" data-requires-tauri data-i18n="scanFull">Полная проверка</button>
             <button id="scanMemory" type="button" data-requires-tauri data-i18n="scanMemory">Проверка памяти</button>
+          <select id="scanEngine" title="Движок проверки: py — python, rust — stonewall-core бинарь">
+            <option value="py">py (python)</option>
+            <option value="rust">rust (stonewall-core)</option>
+          </select>
             <button id="cancelScan" type="button" class="hidden" data-i18n="cancelScan">Отмена проверки</button>
             <button id="openReport" type="button" data-requires-tauri data-i18n="openReport">Открыть HTML-отчёт</button>
           </div>
