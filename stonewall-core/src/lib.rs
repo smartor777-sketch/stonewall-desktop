@@ -334,7 +334,7 @@ pub fn imphash_impstrs_of(path: &Path) -> Vec<String> {
     } else { 0 };
     if import_rva == 0 { return impstrs; }
     let sec_base = magic_off + size_opt;
-    let num_sec = u16::from_le_bytes([bytes[coff + 6], bytes[coff + 7]]) as usize;
+    let num_sec = u16::from_le_bytes([bytes[coff + 2], bytes[coff + 3]]) as usize; // COFF: Machine(0), NumberOfSections(2)
 
     fn rva2off(rva: usize, sec_base: usize, num_sec: usize, bytes: &[u8]) -> Option<usize> {
         let mut i = 0usize;
@@ -351,7 +351,7 @@ pub fn imphash_impstrs_of(path: &Path) -> Vec<String> {
     }
 
     let thunk_size = if pe32plus { 8 } else { 4 };
-    let mut desc = import_rva;
+    let mut desc = match rva2off(import_rva, sec_base, num_sec, &bytes) { Some(o) => o, None => return impstrs };
     loop {
         if desc + 20 > bytes.len() { break; }
         if bytes[desc..desc + 20].iter().all(|&b| b == 0) { break; }
@@ -434,3 +434,5 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
     ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files: vec![], stats: HashMap::new() }
 }
 
+
+// touch:1797536086.2715378
