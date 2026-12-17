@@ -3,7 +3,7 @@
 //!   --data-dir <DIR> [--json]                 — bases-отчёт (слайс #1, паритет `bases --json`)
 //!   --data-dir <DIR> --contains <sha256>      — `hashes_contains` (слайс #2), одна JSON-строка {"found":bool,"sha":"..."}
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use stonewall_core::{bases_report, data_dir, hashes_contains};
 
 fn main() {
@@ -11,6 +11,8 @@ fn main() {
     let mut json_mode = true;
     let mut contains: Option<String> = None;
     let mut imphash_contains: Option<String> = None;
+    let mut imphash_of: Option<String> = None;
+    let mut imphash_dump: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -18,10 +20,22 @@ fn main() {
             "--json" => json_mode = true,
             "--contains" => contains = args.next(),
             "--imphash-contains" => imphash_contains = args.next(),
+            "--imphash-of" => imphash_of = args.next(),
+            "--imphash-dump" => imphash_dump = args.next(),
             _ => {}
         }
     }
     let dir = data_dir(data_arg.as_deref());
+    if let Some(v) = imphash_dump {
+        let found = stonewall_core::imphash_of_file(Path::new(&v));
+        let names = stonewall_core::imphash_impstrs_of(Path::new(&v));
+        println!("{}", serde_json::to_string(&serde_json::json!({"imphash": found, "names": names})).expect("json"));
+        return;
+    }
+    if let Some(v) = imphash_of {
+        println!("{}", serde_json::to_string(&serde_json::json!({"imphash": stonewall_core::imphash_of_file(Path::new(&v))})).expect("json"));
+        return;
+    }
     if let Some(v) = imphash_contains {
         let found = stonewall_core::imphashes_contains(&dir, &v);
         println!("{}", serde_json::to_string(&serde_json::json!({"imphash": v.trim().to_lowercase(), "found": found})).expect("json"));

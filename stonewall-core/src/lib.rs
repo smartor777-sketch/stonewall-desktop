@@ -306,23 +306,33 @@ fn lib_strip_ext(name: &str) -> String {
 }
 
 pub fn imphash_of_file(path: &Path) -> String {
-    // #3b: pefile.get_imphash() паритет ВРУЧНУЮ (без object-crate API churn): md5 от имён "dll.func" lowercase,
-    // конкатенация БЕЗ разделителя в порядке импорта файла (дескрипторы по файлу, thunk по IAT), ординалы пропускаются.
-    let bytes = match fs::read(path) { Ok(b) => b, Err(_) => return String::new() };
-    if bytes.len() < 0x40 || &bytes[..2] != b"MZ" { return String::new(); }
+    let impstrs = imphash_impstrs_of(path);
+    if impstrs.is_empty() { return String::new(); }
+    format!("{:x}", md5::compute(impstrs.join(",").as_bytes()))
+}
+
+/// Канон pefile get_imphash (2024.8): список "dll.func" lowercase, имя dll с обрезанным
+/// расширением dll/ocx/sys, порядок файла (порядок дескрипторов -> порядок thunk), ординалы пропущены,
+/// дубликаты СОХРАНЕНЫ (set/сортировка НЕ применяются), md5(",".join(impstrs)).
+pub fn imphash_impstrs_of(path: &Path) -> Vec<String> {
+    let mut impstrs: Vec<String> = Vec::new();
+    let bytes = match fs::read(path) { Ok(b) => b, Err(_) => return impstrs };
+    if bytes.len() < 0x40 || &bytes[..2] != b"MZ" { return impstrs; }
     let e_lfanew = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
-    if e_lfanew + 24 > bytes.len() || &bytes[e_lfanew..e_lfanew + 4] != b"PE\x00\x00" { return String::new(); }
+    if e_lfanew + 24 > bytes.len() || &bytes[e_lfanew..e_lfanew + 4] != b"PE\x00\x00" { return impstrs; }
+    let bytes = match fs::read(path) { Ok(b) => b, Err(_) => return impstrs };
+
     let coff = e_lfanew + 4;
-    if coff + 20 > bytes.len() { return String::new(); }
+    if coff + 20 > bytes.len() { return impstrs; }
     let size_opt = u16::from_le_bytes([bytes[coff + 16], bytes[coff + 17]]) as usize;
     let magic_off = e_lfanew + 24;
-    if magic_off + 2 > bytes.len() { return String::new(); }
+    if magic_off + 2 > bytes.len() { return impstrs; }
     let pe32plus = u16::from_le_bytes([bytes[magic_off], bytes[magic_off + 1]]) == 0x20b;
     let dd_off = magic_off + if pe32plus { 112 } else { 96 };
     let import_rva = if dd_off + 12 <= bytes.len() {
         u32::from_le_bytes([bytes[dd_off + 8], bytes[dd_off + 9], bytes[dd_off + 10], bytes[dd_off + 11]]) as usize
     } else { 0 };
-    if import_rva == 0 { return String::new(); }
+    if import_rva == 0 { return impstrs; }
     let sec_base = magic_off + size_opt;
     let num_sec = u16::from_le_bytes([bytes[coff + 6], bytes[coff + 7]]) as usize;
 
@@ -340,7 +350,6 @@ pub fn imphash_of_file(path: &Path) -> String {
         None
     }
 
-    let mut impstrs: Vec<String> = Vec::new();
     let thunk_size = if pe32plus { 8 } else { 4 };
     let mut desc = import_rva;
     loop {
@@ -358,6 +367,7 @@ pub fn imphash_of_file(path: &Path) -> String {
             while p < bytes.len() && bytes[p] != 0 { v.push(bytes[p]); p += 1; }
             String::from_utf8_lossy(&v).to_lowercase()
         };
+        let dll = lib_strip_ext(&dll);
         let mut t = match rva2off(thunk_rva, sec_base, num_sec, &bytes) { Some(o) => o, None => { desc += 20; continue; } };
         loop {
             if t + thunk_size > bytes.len() { break; }
@@ -374,14 +384,14 @@ pub fn imphash_of_file(path: &Path) -> String {
                     let mut q = if no + 2 < bytes.len() { no + 2 } else { no };
                     while q < bytes.len() && bytes[q] != 0 { nm.push(bytes[q]); q += 1; }
                     let func_s = String::from_utf8_lossy(&nm).to_lowercase();
-                    if !func_s.is_empty() { impstrs.push(lib_strip_ext(&dll) + "." + &func_s); }
+                    if !func_s.is_empty() { impstrs.push(dll.clone() + "." + &func_s); }
                 }
             }
             t += thunk_size;
         }
         desc += 20;
     }
-    format!("{:x}", md5::compute(impstrs.join(",").as_bytes()))
+    impstrs
 }
 
 
@@ -423,5 +433,4 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
     let _ = (data_dir, paths, fast, paths_only, increment);
     ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files: vec![], stats: HashMap::new() }
 }
-
 
