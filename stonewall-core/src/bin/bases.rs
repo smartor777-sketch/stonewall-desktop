@@ -61,3 +61,6 @@ fn main() {
 }
 // imphash-file-key bin recompile touch marker
 
+
+// imphash gold regen touch
+
