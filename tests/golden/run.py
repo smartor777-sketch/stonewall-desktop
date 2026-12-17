@@ -188,7 +188,7 @@ def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
     env["PYTHONPATH"] = scanner_root
     env["STONEWALL_SCANNER_PATHS_ONLY"] = "1"
     cmd = [python_exe, "-m", SCANNER_MODULE, "scan", fixture_dir,
-           "--fast", "--offline", "--no-vt", "--no-memory", "--no-open", "--incremental", "--paths-only"]
+           "--fast", "--offline", "--no-vt", "--no-memory", "--no-open", "--incremental"]
     print("[run] " + " ".join(cmd))
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=900)
