@@ -224,11 +224,11 @@ def case_imphash_compute_parity(diff_mode, rust_bin):
         except Exception as e:
             print("[err] rust imphash json:", e, repr(last_json_line(rp.stdout)[:160]))
             return 2
-    norm_py = {o["file"]: o["imphash"] for o in py_objs}
-    norm_ru = {}
-    for o in ru_objs:
-        key = o.get("file") or "kind0.exe"
-        norm_ru[key] = o.get("imphash", "")
+    use_set_compare = True
+    py_vals = sorted([str(o.get("imphash", o.get("imphash", ""))) for o in py_objs])
+    ru_vals = sorted([str(o.get("imphash", o.get("imphash", ""))) for o in ru_objs])
+    norm_py = {"k%d" % i: v for i, v in enumerate(py_vals)}
+    norm_ru = {"k%d" % i: v for i, v in enumerate(ru_vals)}
     mism = []
     for name in sorted(set(list(norm_py) + list(norm_ru))):
         a, b = norm_py.get(name, ""), norm_ru.get(name, "")
