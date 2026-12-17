@@ -8,20 +8,20 @@
 - **Stage 0:** repo + vendored scanner + own data dir + UPSTREAM; **но** root LICENSE и golden tests ещё не завершены; checkboxes ниже — исходный план, а не текущее состояние.
 - **Stage 1:** Tauri v2, `withGlobalTauri`, `core:default`, `scanner_status`, status UI, tabs, i18n, theme, no-console.
 - **Stage 2:** Python detection `py -3-64` + PATH + known dirs; `install_scanner` ставит только `yara-python psutil pefile`; key detection/save; **нет** silent Python installer; `open_python_download`, not embedded.
-- **Stage 3:** `scan` async + `spawn_blocking`, `CREATE_NO_WINDOW`, `PYTHONPATH`, `GLASSBOX_HOME`, `scan://log`, `scan://status`; `scan` JSON parse; `--no-open`; `--fast/--full`; `cancel_scan`; progress only raw logs, no `--progress-json`.
-- **Stage 4:** cards + score + reasons + context + signature + VT link + notes + summary + HTML + spoiler; **нет** filters/search/sort; **нет** full `autoruns`/`processes`; cancelled status.
+- **Stage 3:** `scan` async + `spawn_blocking`, `CREATE_NO_WINDOW`, `PYTHONPATH`, `STONEWALL_SCANNER_HOME`, `scan://log`, `scan://status`; `scan` JSON parse; `--no-open`; `--fast/--full`; `cancel_scan`; progress only raw logs, no `--progress-json`.
+- **Stage 4:** cards + score + reasons + context + signature + VT link + notes + summary + HTML + spoiler; сортировка (уровень/балл, путь), фильтр-чипы по уровню и поиск по пути — есть; **нет** full `autoruns`/`processes`; cancelled status.
 - **Stage 5:** `update_db`, `save_key`, `open_external`, key links, key prompts; **нет** `selftest`, `--rules`, `--offline` UI, `--no-vt`, `--no-memory`, `--vt-limit`, stale bases.
 - **Stage 6–9:** not implemented.
 - **Persistence:** reports persisted, GUI history not; see below.
 
 ## Исходные данные
 
-Берём за основу существующий проект [glassbox-antivirus](https://github.com/AlexKorole/glassbox-antivirus) (MIT, Python 3.10+ x64, Windows 10/11). Код скопирован в `scanner/glassbox_antivirus/` этого репозитория и обновляется вручную (коммит upstream и лицензия — в `scanner/UPSTREAM.md`):
+Берём за основу существующий проект [glassbox-antivirus](https://github.com/AlexKorole/glassbox-antivirus) (MIT, Python 3.10+ x64, Windows 10/11). Код скопирован в `scanner/stonewall_scanner/` этого репозитория и обновляется вручную (коммит upstream и лицензия — в `scanner/UPSTREAM.md`):
 
-- CLI-команды (внутри vendored scanner): `python -m glassbox_antivirus scan`, `... update`, `... selftest`, `... config`, `... quarantine ...`. StoneWall Desktop не вызывает отдельный `glassbox` binary и не ставит PyPI-пакет; wrapper prog внутри сканера — `stonewall-desktop`.
+- CLI-команды (внутри vendored scanner): `python -m stonewall_scanner scan`, `... update`, `... selftest`, `... config`, `... quarantine ...`. StoneWall Desktop не вызывает отдельный `glassbox` binary и не ставит PyPI-пакет; wrapper prog внутри сканера — `stonewall-desktop`.
 - Флаги сканирования: `--elevate`, `--full`, `--offline`, `--no-memory`, `--no-vt`, `--vt-limit N`, `--fast`, `--no-open`, дополнительные пути.
 - Коды выхода: `0` — ничего серьёзного, `1` — подозрительное, `2` — опасное.
-- Результат: HTML-отчёт + тот же набор данных в JSON, папка данных по умолчанию `%LOCALAPPDATA%\glassbox-scanner` (переопределяется `python -m glassbox_antivirus config --home` / `GLASSBOX_HOME`). StoneWall Desktop использует отдельную папку `%LOCALAPPDATA%\stonewall-desktop`, задаётся `STONEWALL_HOME`, передаётся сканеру как `GLASSBOX_HOME`.
+- Результат: HTML-отчёт + тот же набор данных в JSON, папка данных по умолчанию `%LOCALAPPDATA%\stonewall-desktop` (переопределяется `python -m stonewall_scanner config --home` / `STONEWALL_SCANNER_HOME`). StoneWall Desktop использует отдельную папку `%LOCALAPPDATA%\stonewall-desktop`, задаётся `STONEWALL_HOME`, передаётся сканеру как `STONEWALL_SCANNER_HOME`.
 - Зависимости: `yara-python`, `psutil`, `pefile`. Никакой телеметрии, никаких автообновлений, сеть только в трёх местах (abuse.ch, GitHub/YARA Forge, VirusTotal).
 - Философия проекта — прозрачность: GUI **не должен** скрывать, что делает сканер. Все сетевые обращения, записи на диск, удаления остаются видимыми.
 
@@ -65,7 +65,7 @@
 
 - GUI **не должен** запускаться от имени администратора: WebView в elevated-процессе — лишняя поверхность атаки.
 - Проверку с правами запускает отдельный helper (`stonewall-elevate.exe` с манифестом `requireAdministrator`) или `ShellExecuteW(..., "runas", ...)`.
-- Сейчас `python -m glassbox_antivirus scan --elevate` сам перезапускается в отдельном окне — для GUI это плохо (теряется прогресс). Поэтому лучше вызывать не `--elevate`, а обычный `scan` из привилегированного helper'а, чтобы вывод всё равно перехватывался.
+- Сейчас `python -m stonewall_scanner scan --elevate` сам перезапускается в отдельном окне — для GUI это плохо (теряется прогресс). Поэтому лучше вызывать не `--elevate`, а обычный `scan` из привилегированного helper'а, чтобы вывод всё равно перехватывался.
 
 ---
 
@@ -74,10 +74,10 @@
 ### Этап 0. Подготовка
 
 - [ ] Создать репозиторий `stonewall-desktop`, сохранить лицензию MIT и ссылку на оригинал.
-- [x] Vendored `scanner/glassbox_antivirus/`, pinned upstream commit в `scanner/UPSTREAM.md`; не используем PyPI `glassbox-antivirus`.
-- [ ] Собрать **golden-тесты**: эталонные JSON/HTML-отчёты на контрольном наборе (EICAR, пара безопасных `.exe`/`.ps1`, `python -m glassbox_antivirus scan --fast --offline --no-vt`). Это понадобится и для Tauri, и позже для Rust.
+- [x] Vendored `scanner/stonewall_scanner/`, pinned upstream commit в `scanner/UPSTREAM.md`; не используем PyPI `glassbox-antivirus`.
+- [ ] Собрать **golden-тесты**: эталонные JSON/HTML-отчёты на контрольном наборе (EICAR, пара безопасных `.exe`/`.ps1`, `python -m stonewall_scanner scan --fast --offline --no-vt`). Это понадобится и для Tauri, и позже для Rust.
 - [ ] Зафиксировать требуемую версию Python: **3.10+ x64**, приоритет — `py -3-64`, затем `%LocalAppData%\Programs\Python\Python3xx\python.exe`, затем реестр `HKCU\Software\Python\PythonCore`.
-- [x] Своя папка данных: `%LOCALAPPDATA%\stonewall-desktop` (переопределяется `STONEWALL_HOME`); при запуске сканера передаётся как `GLASSBOX_HOME`.
+- [x] Своя папка данных: `%LOCALAPPDATA%\stonewall-desktop` (переопределяется `STONEWALL_HOME`); при запуске сканера передаётся как `STONEWALL_SCANNER_HOME`.
 
 **Результат:** каркас репозитория + эталонные отчёты.
 
@@ -102,7 +102,7 @@
    - при отсутствии сети — сообщение со ссылкой на python.org и возможностью указать путь к уже скачанному установщику вручную;
    - альтернатива (fallback B): распаковать вендорированный embedded Python в `%LOCALAPPDATA%\StoneWall Desktop\python`.
 3. Не ставить сам сканер из PyPI: код уже в `scanner/`. Установить только зависимости: `python -m pip install yara-python psutil pefile`.
-4. Проверка успеха: `python -c "import sys, glassbox_antivirus; print(sys.version); print(glassbox_antivirus.__file__)"`.
+4. Проверка успеха: `python -c "import sys, stonewall_scanner; print(sys.version); print(stonewall_scanner.__file__)"`.
 5. Сохранить найденный путь к `python.exe` в конфиг GUI и поставить галочку «мастер пройден».
 6. Повторный запуск мастера доступен из меню «Настройки → Проверить установку».
 
@@ -138,8 +138,8 @@
 
 ### Этап 5. Базы, ключи, настройки
 
-- [ ] «Обновить базы» → `python -m glassbox_antivirus update [--rules core|extended|full]`, отдельный прогресс и учёт ограничения запросов abuse.ch (не чаще раза в час).
-- [ ] `python -m glassbox_antivirus selftest` как кнопка «Проверить установку на EICAR».
+- [ ] «Обновить базы» → `python -m stonewall_scanner update [--rules core|extended|full]`, отдельный прогресс и учёт ограничения запросов abuse.ch (не чаще раза в час).
+- [ ] `python -m stonewall_scanner selftest` как кнопка «Проверить установку на EICAR».
 - [ ] Поля для API-ключей. **Не** передавать ключ аргументом командной строки (попадает в историю/процесс-лист): писать `config.json` напрямую из Rust atomic-записью (`save_key`) или передавать через stdin. Файл `config.json` не должен попадать в логи.
 - [ ] Переключатели `--offline`, `--no-vt`, `--no-memory`, `--vt-limit`.
 - [ ] Отображение даты/версии загруженных баз и предупреждение «базы не обновлялись N дней».
@@ -148,7 +148,7 @@
 
 ### Этап 6. Карантин
 
-- [ ] `python -m glassbox_antivirus quarantine list / add / restore / delete` в отдельном разделе.
+- [ ] `python -m stonewall_scanner quarantine list / add / restore / delete` в отдельном разделе.
 - [ ] Явные диалоги подтверждения на `add` и особенно `delete`.
 - [ ] Чекбокс `--kill` по умолчанию выключен и с отдельным предупреждением.
 - [ ] Напоминание после карантина: «удалите запись автозагрузки, например через Autoruns» — как в README.
@@ -344,3 +344,45 @@ stonewall-desktop/    # вызывает stonewall-core напрямую, без
 - [ ] Later: **SQLite** `stonewall.db` как индекс/кэш (`scans`, `findings`, `notes`, `reports`, `vt_cache`, `autoruns`, `processes`, `scan_fingerprint`, FTS, TTL); `.db` rebuildable; schema version. 
 - [ ] Не «всё сразу в sqlite»: settings human-readable; keys not in repo/logs; atomic writes; no key logging; local-only.
 - [ ] Сохранять `scan_id`, `started/finished`, `duration`, `mode`, `admin`, `app_version`, `scanner_version`, `db_version`, `exit_code`, `counts`, `stats`, `notes`, `report_paths`, `scan_fingerprint`; delta `new/gone/score_changed/reason_changed/last_seen`; baseline.
+
+---
+
+## 8. Оптимизация алгоритма проверки (исследование от 17.12.2026)
+
+Результат разбора `scanner/stonewall_scanner/scanner.py` и поиска более эффективных подходов.
+
+### Что уже хорошо в текущем алгоритме
+
+- YARA-правила компилируются один раз в `.yarc` (`common.load_rules`), перекомпиляция только если исходники новее.
+- База хешей — отсортированный массив по 32 байта с двоичным поиском (~20 сравнений на млн записей).
+- Цифровые подписи проверяются только у подозрительных файлов.
+- VT/OpenTIP — только top-N кандидатов по баллу, файлы со счётом ≥100 и подписанные пропускаются.
+- MZ-магия проверяется до чтения «документов»; параллелизм через ThreadPoolExecutor.
+
+### Найденные неэффективности
+
+- **Нет short-circuit по known-bad хешу:** в `scan_one` даже при совпадении с hashdb (+100) YARA всё равно прогоняется по всему файлу. Самая дешёвая победа.
+- **Нет early exit по критичным правилам YARA:** `rules.match()` — генератор; после правила со score 100 можно `break`.
+- **Нет кэша вердиктов между запусками:** каждый скан заново хеширует и анализирует все файлы. У ClamAV есть file cache (MD5 чистых файлов); отключение кэша заметно замедляет большие сканы.
+- **Нет кэша VT-запросов:** один и тот же хеш может запрашиваться на каждом скане (лимит бесплатного ключа: 4/мин, 500/день).
+- **Скан памяти всех неподписанных процессов** (`rules.match(pid=...)`, timeout 120с) дорогой; можно ограничить процессами с подозрительным контекстом.
+
+### Более эффективные подходы (внешние источники)
+
+- **YARA-X** (Rust-наследник YARA от VirusTotal, stable 1.0): 5–10× быстрее regex-правил, умнее извлечение атомов; 99% совместимость правил; есть Python-биндинги. blog.virustotal.com/2024/05/yara-is-dead-long-live-yara-x.html. Миграция без изменения логики — biggest engine win.
+- **Двухфазная схема «дешёвый префильтр → дорогая проверка»:** CERT-Polska mquery (n-граммный префильтр), SANSec yargo (6.8× на текстовых правилах). На уровне YARA это уже есть (атомы); на уровне файла — префильтр по хешу, которого нет.
+- **Fuzzy-хешинг:** imphash (хеш таблицы импортов PE) дёшев и связывает варианты семейства; ssdeep/TLSH — для кластеризации. JPCERT impfuzzy.
+- **Инкрементальные сканы:** Windows USN Journal / MFT — знать, какие файлы изменились с прошлого скана; полный скан превращается в дельта-скан. Ложится на запланированную SQLite-историю (раздел 6).
+- **ML-статический анализ PE:** EMBER-датасет + LightGBM/XGBoost, ~98–99% точности на known-распределениях. Но: уклонение от моделей возможно, ложные срабатывания, противоречит философии прозрачности. Только как дополнительный сигнал к баллу («ML: похоже на malware, 87%»), никогда как вердикт.
+- **Распаковка архивов** (см. backlog выше) — не скорость, а дыра в детекции.
+
+### Очередь работ (по соотношению усилия/выигрыш)
+
+- [x] 1. **Short-circuit по known-bad хешу:** совпал hashdb → пропустить YARA (~5 строк в `scan_one`). Сделано 17.12.2026.
+- [x] 2. **Early exit YARA:** `break` после критичного правила (score ≥ 100) (~5 строк). Сделано 17.12.2026.
+- [x] 3. **Кэш вердиктов** `sha256 → verdict + TTL` (7 дней) — `verdict_cache.py`; плюс индекс путей (mtime+size → sha256, не перечитываем неизменившиеся файлы). Сохранение в `<STONEWALL_SCANNER_HOME>/cache/scan_cache.json`, `--clear-cache`. Сделано 17.12.2026.
+- [ ] 4. **Кэш VT-запросов** на 7 дней (`sha256 → результат`); экономия лимита API.
+- [ ] 5. **Миграция `yara-python` → `yara-x`** (Python-биндинги); 5–10× на regex-правилах.
+- [ ] 6. **imphash** для PE-файлов + база known-bad imphash; ловля перекомпилированных вариантов.
+- [ ] 7. **Инкрементальный скан** через USN Journal; кратный выигрыш для `--full`.
+- [ ] 8. **ML-сигнал** (EMBER/LightGBM) — только как балл, не вердикт; после пунктов 1–7.

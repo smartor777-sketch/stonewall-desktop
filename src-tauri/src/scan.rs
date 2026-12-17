@@ -29,6 +29,8 @@ pub struct ScanOptions {
     #[serde(default)]
     pub offline: bool,
     #[serde(default)]
+    pub memory: bool,
+    #[serde(default)]
     pub no_memory: bool,
     #[serde(default)]
     pub no_vt: bool,
@@ -144,7 +146,7 @@ fn scan_blocking(
 ) -> Result<ScanResult, String> {
     let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
     let scanner_root = setup::scanner_dir();
-    if !scanner_root.join("glassbox_antivirus").join("__main__.py").is_file() {
+    if !scanner_root.join("stonewall_scanner").join("__main__.py").is_file() {
         return Err("Локальный сканер не найден в папке scanner/".to_string());
     }
     let data_dir = setup::data_dir();
@@ -159,9 +161,9 @@ fn scan_blocking(
     command
         .current_dir(&scanner_root)
         .env("PYTHONPATH", &scanner_root)
-        .env("GLASSBOX_HOME", &data_dir)
+        .env("STONEWALL_SCANNER_HOME", &data_dir)
         .env("PYTHONIOENCODING", "utf-8")
-        .args(["-m", "glassbox_antivirus", "scan", "--no-open"]);
+        .args(["-m", "stonewall_scanner", "scan", "--no-open"]);
 
     if options.fast {
         command.arg("--fast");
@@ -171,6 +173,9 @@ fn scan_blocking(
     }
     if options.offline {
         command.arg("--offline");
+    }
+    if options.memory {
+        command.arg("--memory-only");
     }
     if options.no_memory {
         command.arg("--no-memory");
@@ -263,31 +268,46 @@ fn update_db_blocking(app: AppHandle) -> Result<String, String> {
         },
     );
 
-    let output = setup::new_command(&python.executable)
+    let mut child = setup::new_command(&python.executable)
         .current_dir(&scanner_root)
         .env("PYTHONPATH", &scanner_root)
-        .env("GLASSBOX_HOME", &data_dir)
+        .env("STONEWALL_SCANNER_HOME", &data_dir)
         .env("PYTHONIOENCODING", "utf-8")
-        .args(["-m", "glassbox_antivirus", "update"])
-        .output()
+        .args(["-m", "stonewall_scanner", "update"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("Не удалось запустить обновление баз: {error}"))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let detail = if stderr.is_empty() { stdout.clone() } else { stderr.clone() };
-    let detail_tail: String = detail.chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
+    let app_out = app.clone();
+    let app_err = app.clone();
+    let stdout = child.stdout.take().ok_or("Нет вывода обновления баз")?;
+    let stderr = child.stderr.take().ok_or("Нет вывода ошибок обновления баз")?;
 
-    let _ = app.emit(
-        "scan://log",
-        LogPayload {
-            level: "info",
-            text: detail.chars().take(500).collect::<String>(),
-        },
-    );
+    // Строки прогресса («MalwareBazaar: 16.0 МБ из 43.2 МБ») уходят в журнал живьём.
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().flatten() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                let _ = app_out.emit("scan://log", LogPayload { level: "info", text: trimmed.to_string() });
+            }
+        }
+    });
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().flatten() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                let _ = app_err.emit("scan://log", LogPayload { level: "error", text: trimmed.to_string() });
+            }
+        }
+    });
 
-    if output.status.success() {
+    let status = child.wait().map_err(|error| format!("Обновление баз прервано: {error}"))?;
+
+    if status.success() {
+        let _ = app.emit("scan://log", LogPayload { level: "ok", text: "Базы обновлены".to_string() });
         Ok("Базы обновлены".to_string())
     } else {
-        Err(format!("Обновление баз завершилось с ошибкой: {detail_tail}"))
+        Err("Обновление баз завершилось с ошибкой (см. журнал проверки)".to_string())
     }
 }

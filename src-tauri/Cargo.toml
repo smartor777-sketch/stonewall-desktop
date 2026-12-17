@@ -1,7 +1,7 @@
 [package]
 name = "stonewall-desktop"
 version = "0.3.7"
-description = "StoneWall Desktop — GUI shell for glassbox-antivirus"
+description = "StoneWall Desktop — GUI shell for the stonewall scanner (formerly glassbox-antivirus)"
 edition = "2021"
 rust-version = "1.77.2"
 

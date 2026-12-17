@@ -7,6 +7,7 @@ mod setup;
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use tauri::Manager;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -76,6 +77,14 @@ fn save_key(field: String, value: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn check_bases() -> Result<setup::BasesAvailability, String> {
+    let python = setup::find_python().ok_or_else(|| "Python 3.10+ x64 не найден".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || setup::check_bases(&python))
+        .await
+        .map_err(|error| format!("Задача проверки баз прервана: {error}"))?
+}
+
+#[tauri::command]
 fn open_python_download() -> Result<(), String> {
     let mut command = Command::new("cmd");
     command.creation_flags(CREATE_NO_WINDOW);
@@ -121,9 +130,23 @@ fn open_report(path: String) -> Result<(), String> {
 }
 
 fn main() {
+    let diag_panic = std::env::temp_dir().join("sw-diag-panic.txt");
+    let diag_run_err = std::env::temp_dir().join("sw-diag-run-err.txt");
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("PANIC: {info}\n{:?}", std::backtrace::Backtrace::force_capture());
+        let _ = std::fs::write(&diag_panic, &msg);
+        eprintln!("{msg}");
+    }));
+
     let scan_control = std::sync::Arc::new(scan::ScanControl::default());
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(scan_control)
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(&format!("StoneWall Desktop v{}", env!("CARGO_PKG_VERSION")));
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scanner_status,
             install_scanner,
@@ -131,10 +154,18 @@ fn main() {
             open_external,
             open_report,
             save_key,
+            check_bases,
             scan::scan,
             scan::cancel_scan,
             scan::update_db
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running StoneWall Desktop");
+        .run(tauri::generate_context!());
+    match app {
+        Ok(_) => {}
+        Err(e) => {
+            let msg = format!("StoneWall Desktop run error: {e:?}");
+            let _ = std::fs::write(&diag_run_err, &msg);
+            eprintln!("{msg}");
+        }
+    }
 }

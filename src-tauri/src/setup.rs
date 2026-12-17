@@ -13,7 +13,7 @@ const PRINT_EXE: &str = r#"import sys; print(sys.executable)"#;
 const PYTHON_PROBE: &str =
     r#"import sys, struct; print("%d.%d %d" % (sys.version_info.major, sys.version_info.minor, struct.calcsize("P") * 8))"#;
 const SCANNER_PROBE: &str =
-    r#"import sys; sys.path.insert(0, sys.argv[1]); import glassbox_antivirus as g; print(g.__version__)"#;
+    r#"import sys; sys.path.insert(0, sys.argv[1]); import stonewall_scanner as g; print(g.__version__)"#;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PythonInstall {
@@ -160,7 +160,7 @@ pub fn scanner_dir() -> PathBuf {
 
     candidates
         .into_iter()
-        .find(|path| path.join("glassbox_antivirus").join("__init__.py").is_file())
+        .find(|path| path.join("stonewall_scanner").join("__init__.py").is_file())
         .unwrap_or_else(|| exe_dir.join("scanner"))
 }
 
@@ -188,7 +188,7 @@ pub fn install_scanner(python: &PythonInstall) -> Result<String, String> {
 }
 
 /// Своя папка данных StoneWall Desktop. При запуске сканера она передаётся
-/// ему как GLASSBOX_HOME, чтобы не задевать данные исходного сканера.
+/// ему как STONEWALL_SCANNER_HOME, чтобы не задевать данные исходного сканера.
 pub fn data_dir() -> PathBuf {
     std::env::var("STONEWALL_HOME")
         .map(PathBuf::from)
@@ -287,4 +287,59 @@ pub fn bases_status(data_dir: &Path) -> String {
     };
     let local: DateTime<Local> = DateTime::from(modified);
     format!("обновлены {}", local.format("%d.%m.%Y"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BasesAvailability {
+    pub ok: bool,
+    pub hashdb_count: u64,
+    pub rules_count: u64,
+    pub updated: String,
+    pub detail: String,
+}
+
+/// Проверяет доступность баз «по API»: запускает `python -m stonewall_scanner bases --json`,
+/// который реально открывает базы (хеша + правила) и считает их, а не просто смотрит папку/ключи.
+pub fn check_bases(python: &PythonInstall) -> Result<BasesAvailability, String> {
+    let scanner_root = scanner_dir();
+    if !scanner_root.join("stonewall_scanner").join("__main__.py").is_file() {
+        return Err("Локальный сканер не найден в папке scanner/".to_string());
+    }
+    let data_dir = data_dir();
+    let output = new_command(&python.executable)
+        .current_dir(&scanner_root)
+        .env("PYTHONPATH", &scanner_root)
+        .env("STONEWALL_SCANNER_HOME", &data_dir)
+        .env("PYTHONIOENCODING", "utf-8")
+        .args(["-m", "stonewall_scanner", "bases", "--json"])
+        .output()
+        .map_err(|error| format!("Не удалось проверить базы: {error}"))?;
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let last_line = text.lines().last().unwrap_or("").trim();
+    let mut info = BasesAvailability {
+        ok: false,
+        hashdb_count: 0,
+        rules_count: 0,
+        updated: String::new(),
+        detail: String::new(),
+    };
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(last_line) {
+        if let Some(obj) = value.as_object() {
+            info.ok = obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            info.hashdb_count = obj.get("hashdb").and_then(|v| v.as_u64()).unwrap_or(0);
+            info.rules_count = obj.get("rules").and_then(|v| v.as_u64()).unwrap_or(0);
+            info.updated = obj.get("updated").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            info.detail = obj.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+    }
+    if !output.status.success() && info.detail.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!(
+            "Проверка баз не удалась: {}",
+            if stderr.is_empty() { text.to_string() } else { stderr }
+        ));
+    }
+    Ok(info)
 }

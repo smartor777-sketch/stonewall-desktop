@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import common
 from .common import IS_WIN
+from . import verdict_cache
 
 try:
     import psutil
@@ -458,14 +459,19 @@ class Scanner:
         self.procs = []
         self.autoruns = []
         self.notes = []
-        self.stats = {"files_scanned": 0, "files_errors": 0, "proc_mem_scanned": 0,
-                      "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0}
+        self.stats = {"files_scanned": 0, "files_errors": 0, "files_cached": 0,
+                      "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0}
         self.started = datetime.datetime.now()
         self.admin = winmem.is_admin() if IS_WIN else (os.geteuid() == 0)
         self.hashdb = None
         self.rules = None
         self.rules_count = 0
         self.lock = threading.Lock()
+        self.cache = None
+        try:
+            self.cache = verdict_cache.VerdictCache(common.DATA_DIR)
+        except Exception as e:
+            print(f"[!] Кэш вердиктов недоступен: {e}")
 
     # -- служебное ----------------------------------------------------------
 
@@ -858,6 +864,13 @@ class Scanner:
                             log(f"      найдено файлов: {count}…")
         log(f"      всего объектов к проверке: {len(self.files)}")
 
+    def _apply_quick_signs(self, fi):
+        """Дешёвые проверки, зависящие от имени/пути и уже известного is_pe."""
+        if fi.is_pe and fi.ext in DOC_LIKE_EXT:
+            fi.add(35, "Исполняемый файл замаскирован под документ, картинку или медиафайл")
+        if fi.hidden and fi.is_executable and fi.tags & RISKY_TAGS:
+            fi.add(10, "Скрытая программа в пользовательской папке")
+
     def scan_one(self, fi):
         if not fi.exists:
             return
@@ -869,6 +882,22 @@ class Scanner:
             if fi.size > MAX_FILE_SIZE:
                 fi.error = "файл больше 64 МБ, содержимое не проверялось"
                 return
+            cached_sha = None
+            mtime_ns = getattr(st, "st_mtime_ns", None)
+            if self.cache is not None and mtime_ns is not None:
+                cached_sha = self.cache.known_path(fi.key, fi.size, mtime_ns)
+            if cached_sha is not None:
+                verdict = self.cache.get_verdict(cached_sha)
+                if verdict is not None:
+                    fi.sha256 = cached_sha
+                    fi.is_pe = verdict.get("is_pe", False)
+                    fi.reasons.update(verdict.get("reasons", {}))
+                    fi.yara = verdict.get("yara", [])
+                    self._apply_quick_signs(fi)
+                    with self.lock:
+                        self.stats["files_scanned"] += 1
+                        self.stats["files_cached"] += 1
+                    return
             with open(fi.path, "rb") as f:
                 data = f.read()
         except OSError as e:
@@ -877,21 +906,25 @@ class Scanner:
                 self.stats["files_errors"] += 1
             return
         fi.sha256 = hashlib.sha256(data).hexdigest()
+        if self.cache is not None:
+            self.cache.put_path(fi.key, fi.size, mtime_ns or 0, fi.sha256)
         fi.is_pe = common.has_pe_header(data[:4096])
-        if self.hashdb and fi.sha256 in self.hashdb:
+        known_bad = self.hashdb is not None and fi.sha256 in self.hashdb
+        if known_bad:
             fi.add(100, "Файл есть в базе известных вредоносов (MalwareBazaar)")
-        if self.rules:
+        if self.rules and not known_bad:
             ext = fi.ext.lstrip(".")
             ext_vars = dict(common.YARA_EXTERNALS, filename=fi.name, filepath=fi.path, extension=ext)
             try:
                 for m in self.rules.match(data=data, externals=ext_vars, timeout=60):
                     self.apply_yara(fi, m)
+                    if fi.score >= 100:
+                        break
             except Exception as e:
                 fi.error = f"YARA: {e}"
-        if fi.is_pe and fi.ext in DOC_LIKE_EXT:
-            fi.add(35, "Исполняемый файл замаскирован под документ, картинку или медиафайл")
-        if fi.hidden and fi.is_executable and fi.tags & RISKY_TAGS:
-            fi.add(10, "Скрытая программа в пользовательской папке")
+        if self.cache is not None and fi.sha256:
+            self.cache.put_verdict(fi.sha256, fi.is_pe, fi.reasons, fi.yara)
+        self._apply_quick_signs(fi)
         with self.lock:
             self.stats["files_scanned"] += 1
 
@@ -990,7 +1023,7 @@ class Scanner:
     # -- 6. память -----------------------------------------------------------
 
     def scan_memory(self):
-        if self.args.no_memory:
+        if self.args.no_memory and not getattr(self.args, "memory_only", False):
             return
         log("[6/7] Проверяю память процессов…")
         if not IS_WIN:
@@ -1120,7 +1153,7 @@ class Scanner:
 
     def vt_lookup(self, key, sha, retry=True):
         req = urllib.request.Request(f"https://www.virustotal.com/api/v3/files/{sha}",
-                                     headers={"x-apikey": key, "User-Agent": f"glassbox-antivirus/{VERSION}"})
+                                     headers={"x-apikey": key, "User-Agent": f"stonewall-desktop/{VERSION}"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.load(r)
@@ -1218,15 +1251,25 @@ class Scanner:
         if IS_WIN:
             winmem.enable_debug_privilege()
         self.load_databases()
+        if self.cache is not None:
+            counts = self.cache.counts
+            log(f"[*] Кэш вердиктов: {counts['verdicts']} записей, {counts['paths']} путей")
         self.collect_processes()
-        self.collect_autoruns()
-        self.collect_files()
-        self.scan_files()
-        self.check_signatures()
+        memory_only = bool(getattr(self.args, "memory_only", False))
+        if not memory_only:
+            self.collect_autoruns()
+            self.collect_files()
+            self.scan_files()
+            if self.cache is not None:
+                self.cache.save()
+            self.check_signatures()
         self.heuristics()
         self.scan_memory()
-        self.virustotal()
-        self.kaspersky_opentip()
+        if not memory_only:
+            self.virustotal()
+            self.kaspersky_opentip()
+        if self.cache is not None:
+            self.cache.save()
         return self.write_report()
 
     def findings(self):
@@ -1279,6 +1322,53 @@ class Scanner:
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
             "autoruns": self.autoruns,
         }
+
+
+def bases_probe(json_output=False):
+    """Быстрая проверка доступности баз: загружает хеши и правила и считает их.
+
+    Ничего не сканирует и в сеть не ходит — только открывает базы локально
+    (это и есть «проверка по API», а не просто наличие папки/ключей).
+    Возвращает код 0, если базы загружены и не пустые; при --json печатает одну строку JSON.
+    """
+    info = {}
+    try:
+        info = common.load_db_info() or {}
+    except Exception:
+        info = {}
+
+    error = None
+    hashdb = None
+    try:
+        hashdb = common.load_hashdb()
+    except Exception as e:
+        error = f"база хешей не загрузилась: {e}"
+    rules = None
+    try:
+        rules = common.load_rules()
+    except Exception as e:
+        error = (error + "; " if error else "") + f"правила не загрузились: {e}"
+
+    hash_count = len(hashdb) if hashdb else 0
+    rules_count = common.count_rules(rules) if rules else 0
+    ready = error is None and (hash_count + rules_count) > 0
+    record = {
+        "ok": ready,
+        "hashdb": hash_count,
+        "rules": rules_count,
+        "updated": info.get("updated", ""),
+        "detail": error
+        or (f"{hash_count:,} хешей, {rules_count:,} правил".replace(",", " ") if (hash_count + rules_count) > 0
+            else "базы не загружены — нажмите «Обновить базы» в StoneWall Desktop"),
+    }
+
+    if json_output:
+        print(json.dumps(record, ensure_ascii=False))
+    else:
+        print(f"{'OK' if ready else 'HE ГОТОВО'}: {record['detail']}")
+        if record["updated"]:
+            print(f"Обновлены: {record['updated']}")
+    return 0 if ready else 1
 
 
 def fmt_duration(td):
@@ -1414,7 +1504,7 @@ def render_html(sc, files, procs):
                  "и посмотреть, что это за программа. Здесь бывают ложные срабатывания: самодельные утилиты, "
                  "игры, портативные программы.</li>"
                  "<li>Описания правил YARA пишут авторы правил, поэтому они на английском.</li>"
-                 "<li>Если нашлось опасное: поместите файл в карантин (команда «glassbox quarantine add»), удалите запись "
+                 "<li>Если нашлось опасное: поместите файл в карантин (команда «stonewall quarantine add»), удалите запись "
                  "автозагрузки и проверьте компьютер Kaspersky Virus Removal Tool или Dr.Web CureIt.</li></ul>")
 
     rows = []
@@ -1478,6 +1568,8 @@ def add_arguments(ap):
     ap.add_argument("--full", action="store_true", help="проверить все локальные диски (долго)")
     ap.add_argument("--fast", action="store_true", help="не проверять библиотеки, загруженные в процессы")
     ap.add_argument("--no-memory", action="store_true", help="не проверять память процессов")
+    ap.add_argument("--memory-only", action="store_true",
+                    help="проверить только память процессов — самый быстрый режим (без файлов и автозагрузки)")
     ap.add_argument("--no-vt", action="store_true", help="не обращаться к VirusTotal")
     ap.add_argument("--no-opentip", action="store_true", help="не обращаться к Kaspersky OpenTIP")
     ap.add_argument("--offline", action="store_true",
@@ -1487,6 +1579,7 @@ def add_arguments(ap):
     ap.add_argument("--opentip-key", help="ключ Kaspersky OpenTIP (иначе config.json или OPENTIP_API_KEY)")
     ap.add_argument("--opentip-limit", type=int, default=10, help="сколько файлов максимум проверить через Kaspersky OpenTIP")
     ap.add_argument("--no-open", action="store_true", help="не открывать отчёт после проверки")
+    ap.add_argument("--clear-cache", action="store_true", help="сбросить кэш вердиктов и путей перед проверкой")
     ap.add_argument("paths", nargs="*", help="дополнительные файлы или папки для проверки")
 
 
@@ -1495,6 +1588,13 @@ def run(args):
         args.no_vt = True
         args.no_opentip = True
     try:
+        if getattr(args, "clear_cache", False):
+            try:
+                cache = verdict_cache.VerdictCache(common.DATA_DIR)
+                cache.clear()
+                print("[*] Кэш вердиктов сброшен.")
+            except Exception as e:
+                print(f"[!] Не удалось сбросить кэш: {e}")
         return Scanner(args).run()
     except KeyboardInterrupt:
         print("\nОстановлено пользователем.")

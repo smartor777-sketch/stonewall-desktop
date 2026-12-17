@@ -26,10 +26,20 @@ const STONEWALL_FUTURE_ACTIONS = Object.freeze({
   quarantine: 'Карантин',
 });
 
-const STONEWALL_SCAN_BUTTONS = Object.freeze(['scanFast', 'scanFull']);
+const STONEWALL_SCAN_BUTTONS = Object.freeze(['scanFast', 'scanFull', 'scanMemory']);
 const STONEWALL_VIEWS = Object.freeze(['status', 'scanner', 'about']);
 const STONEWALL_LOG_LIMIT = 300;
 const STONEWALL_VT_PREFIX = 'https://www.virustotal.com/';
+const STONEWALL_FINDING_LEVELS = Object.freeze(['danger', 'warn', 'info']);
+const STONEWALL_LEVEL_RANK = Object.freeze({ danger: 0, warn: 1, info: 2 });
+const STONEWALL_FINDING_SORTS = Object.freeze(['danger-desc', 'danger-asc', 'path-asc', 'path-desc']);
+const STONEWALL_SORT_LABEL_KEYS = Object.freeze({
+  'danger-desc': 'sortDangerDesc',
+  'danger-asc': 'sortDangerAsc',
+  'path-asc': 'sortPathAsc',
+  'path-desc': 'sortPathDesc',
+});
+const STONEWALL_SORT_STORAGE_KEY = 'stonewall-findings-sort';
 
 let stonewallLocale = localStorage.getItem('stonewall-locale') === 'en' ? 'en' : 'ru';
 let stonewallTheme = localStorage.getItem('stonewall-theme') === 'light' ? 'light' : 'dark';
@@ -38,6 +48,16 @@ let stonewallHtmlPath = '';
 let stonewallBusy = false;
 let stonewallLastStatus = null;
 let stonewallLastResult = null;
+let stonewallFindingsFilter = 'all';
+let stonewallFindingsQuery = '';
+let stonewallScanStartMs = 0;
+let stonewallScanTimerId = 0;
+let stonewallScanStatusMsg = '';
+let stonewallUpdateInflight = false;
+let stonewallFindingsSort = localStorage.getItem(STONEWALL_SORT_STORAGE_KEY);
+if (!STONEWALL_FINDING_SORTS.includes(stonewallFindingsSort)) {
+  stonewallFindingsSort = 'danger-desc';
+}
 
 document.documentElement.dataset.theme = stonewallTheme;
 
@@ -116,7 +136,19 @@ function renderStatus(status) {
   setText('scanner-version', status.scannerVersion ?? '—');
   setText('data-dir', status.dataDir ?? '—');
   setText('keys-status', localizeValue(status.keysStatus ?? '—'));
-  setText('bases-date', localizeValue(status.basesDate ?? '—'));
+  let basesText = localizeValue(status.basesDate ?? '—');
+  if (status.bases) {
+    const b = status.bases;
+    const fmt = new Intl.NumberFormat(stonewallLocale === 'ru' ? 'ru-RU' : 'en-US');
+    const counts = (b.hashdbCount || b.rulesCount)
+      ? `${fmt.format(b.hashdbCount || 0)} ${t('hashes')}, ${fmt.format(b.rulesCount || 0)} ${t('rules')}`
+      : '';
+    const when = b.updated ? `${t('basesUpdated')} ${b.updated}` : '';
+    basesText = b.ok
+      ? [counts, when, t('basesApiOk')].filter(Boolean).join(' · ')
+      : (b.detail || t('basesNotReady'));
+  }
+  setText('bases-date', localizeValue(basesText));
   renderKeyPrompts(status);
 }
 
@@ -131,6 +163,47 @@ function showSetupMessage(text, isError) {
   if (element) {
     element.textContent = localizeValue(text);
     element.classList.toggle('is-error', Boolean(isError));
+  }
+}
+
+function formatScanElapsed(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(sec).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+}
+
+function parseProgressLine(text) {
+  const m = String(text ?? '').match(/([A-Za-zА-Яа-я][\w .]*?)\s*:\s*([\d.,]+)\s*МБ\s*из\s*([\d.,]+)\s*МБ/i);
+  if (!m) {
+    return null;
+  }
+  const current = parseFloat(m[2].replace(',', '.'));
+  const total = parseFloat(m[3].replace(',', '.'));
+  const percent = total > 0 ? Math.round((current / total) * 100) : 0;
+  return { label: `${m[1].trim()}: ${m[2]} МБ из ${m[3]} МБ`, percent };
+}
+
+function startScanTimer() {
+  stopScanTimer();
+  stonewallScanStartMs = Date.now();
+  stonewallScanTimerId = setInterval(() => {
+    if (!stonewallBusy) {
+      stopScanTimer();
+      return;
+    }
+    const base = stonewallScanStatusMsg || t('scanRunning');
+    showScanMessage(`${base} · ${formatScanElapsed((Date.now() - stonewallScanStartMs) / 1000)}`, 'info');
+  }, 500);
+}
+
+function stopScanTimer() {
+  if (stonewallScanTimerId) {
+    clearInterval(stonewallScanTimerId);
+    stonewallScanTimerId = 0;
   }
 }
 
@@ -160,17 +233,103 @@ function setScanBusy(busy) {
   document.getElementById('cancelScan')?.classList.toggle('hidden', !busy);
 }
 
+function findingLevelRank(finding) {
+  return STONEWALL_LEVEL_RANK[finding.level] ?? STONEWALL_LEVEL_RANK.info;
+}
+
+function compareFindingPaths(a, b) {
+  return String(a.path ?? '').localeCompare(String(b.path ?? ''), stonewallLocale, { sensitivity: 'base' });
+}
+
+function sortFindings(findings) {
+  const sorted = [...findings];
+  if (stonewallFindingsSort === 'path-asc') {
+    sorted.sort(compareFindingPaths);
+  } else if (stonewallFindingsSort === 'path-desc') {
+    sorted.sort((a, b) => compareFindingPaths(b, a));
+  } else if (stonewallFindingsSort === 'danger-asc') {
+    sorted.sort(
+      (a, b) =>
+        findingLevelRank(b) - findingLevelRank(a) ||
+        (a.score ?? 0) - (b.score ?? 0) ||
+        compareFindingPaths(a, b),
+    );
+  } else {
+    sorted.sort(
+      (a, b) =>
+        findingLevelRank(a) - findingLevelRank(b) ||
+        (b.score ?? 0) - (a.score ?? 0) ||
+        compareFindingPaths(a, b),
+    );
+  }
+  return sorted;
+}
+
+function filterFindings(findings) {
+  const query = stonewallFindingsQuery.trim().toLowerCase();
+  return findings.filter((finding) => {
+    if (stonewallFindingsFilter !== 'all' && finding.level !== stonewallFindingsFilter) {
+      return false;
+    }
+    if (query && !String(finding.path ?? '').toLowerCase().includes(query)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function renderFindingsToolbar(findings) {
+  const toolbar = document.getElementById('findingsToolbar');
+  toolbar?.classList.toggle('hidden', !findings.length);
+  if (!findings.length) {
+    return;
+  }
+
+  const filterGroup = document.getElementById('findingsFilter');
+  if (filterGroup) {
+    const chips = [
+      { id: 'all', label: t('filterAll'), count: findings.length },
+      ...STONEWALL_FINDING_LEVELS.map((level) => ({
+        id: level,
+        label: t(level),
+        count: findings.filter((finding) => finding.level === level).length,
+      })),
+    ];
+    filterGroup.innerHTML = chips
+      .map(
+        (chip) =>
+          `<button type="button" class="chip ${escapeHtml(chip.id)}${chip.id === stonewallFindingsFilter ? ' active' : ''}" data-filter="${escapeHtml(chip.id)}">${escapeHtml(chip.label)} (${chip.count})</button>`,
+      )
+      .join('');
+  }
+
+  const select = document.getElementById('findingsSort');
+  if (select) {
+    select.value = stonewallFindingsSort;
+    for (const option of select.options) {
+      option.textContent = t(STONEWALL_SORT_LABEL_KEYS[option.value] ?? option.value);
+    }
+  }
+}
+
 function renderFindings(findings) {
   const container = document.getElementById('scan-findings');
   if (!container) {
     return;
   }
+  renderFindingsToolbar(findings);
   if (!findings.length) {
     container.innerHTML = `<p class="hint">${escapeHtml(t('noFindings'))}</p>`;
     document.getElementById('toggleResults')?.classList.add('hidden');
     return;
   }
-  container.innerHTML = findings
+  const visible = sortFindings(filterFindings(findings));
+  if (!visible.length) {
+    const message = stonewallFindingsQuery.trim() ? t('noFindingsForQuery') : t('noFindingsForFilter');
+    container.innerHTML = `<p class="hint">${escapeHtml(message)}</p>`;
+    return;
+  }
+  container.innerHTML = visible
     .map((finding) => {
       const reasons = (finding.reasons ?? [])
         .map(
@@ -221,9 +380,9 @@ function renderSummary(result) {
 
 function sanitizeNote(text) {
   return String(text ?? '')
-    .replace(/выполните «glassbox update»/gi, t('updateDb'))
-    .replace(/glassbox update/gi, t('updateDb'))
-    .replace(/glassbox config/gi, 'настройки StoneWall Desktop')
+    .replace(/выполните «stonewall update»/gi, t('updateDb'))
+    .replace(/stonewall update/gi, t('updateDb'))
+    .replace(/stonewall config/gi, 'настройки StoneWall Desktop')
     .replace(/\(см\. README\)/gi, '')
     .replace(/см\. README/gi, 'настройки StoneWall Desktop')
     .replace(/Glassbox/gi, 'StoneWall Desktop');
@@ -256,7 +415,30 @@ function renderResult(result) {
 
 async function refreshStatus() {
   const status = await loadStatus();
+  let basesInfo = null;
+  if (hasTauriBridge()) {
+    try {
+      basesInfo = await invokeCommand('check_bases');
+    } catch (error) {
+      logger.info('status', `Bases availability check skipped: ${formatError(error)}`);
+    }
+  }
+  if (basesInfo) {
+    status.bases = basesInfo;
+  }
   renderStatus(status);
+  const version = status?.appVersion ?? '—';
+  document.title = `StoneWall Desktop v${version}`;
+  if (typeof window !== 'undefined' && window.__TAURI__?.core?.invoke) {
+    try {
+      const window = await window.__TAURI__.window.getCurrent();
+      if (window) {
+        await window.setTitle(`StoneWall Desktop v${version}`);
+      }
+    } catch (error) {
+      logger.info('title', `Window title sync skipped: ${formatError(error)}`);
+    }
+  }
   return status;
 }
 
@@ -270,6 +452,12 @@ async function runScan(options) {
   }
 
   stonewallLogLines = [];
+  stonewallFindingsFilter = 'all';
+  stonewallFindingsQuery = '';
+  const searchInput = document.getElementById('findingsSearch');
+  if (searchInput) {
+    searchInput.value = '';
+  }
   renderLog();
   document.getElementById('scan-summary')?.classList.add('hidden');
   document.getElementById('scan-results')?.classList.add('hidden');
@@ -279,7 +467,9 @@ async function runScan(options) {
     findings.innerHTML = '';
   }
   setScanBusy(true);
-  showScanMessage(t('scanRunning'), 'info');
+  stonewallScanStatusMsg = t('scanRunning');
+  startScanTimer();
+  showScanMessage(stonewallScanStatusMsg, 'info');
 
   try {
     const result = await invokeCommand('scan', { options });
@@ -292,6 +482,8 @@ async function runScan(options) {
     stonewallLogLines.push(`[error] ${formatError(error)}`);
     renderLog();
   } finally {
+    stonewallScanStatusMsg = '';
+    stopScanTimer();
     setScanBusy(false);
   }
 }
@@ -309,6 +501,12 @@ function listenScanLogs() {
       stonewallLogLines.push(text);
       if (stonewallLogLines.length > STONEWALL_LOG_LIMIT) {
         stonewallLogLines.shift();
+      }
+      if (stonewallUpdateInflight) {
+        const progress = parseProgressLine(text);
+        if (progress) {
+          showScanMessage(`${t('updateDbBusy')} · ${progress.label} · ${progress.percent}%`, 'info');
+        }
       }
       renderLog();
     })
@@ -334,6 +532,9 @@ function applyTranslations() {
   document.documentElement.dataset.theme = stonewallTheme;
   document.querySelectorAll('[data-i18n]').forEach((element) => {
     element.textContent = t(element.dataset.i18n);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((element) => {
+    element.placeholder = t(element.dataset.i18nPlaceholder);
   });
   setText('langToggle', stonewallLocale === 'ru' ? 'EN' : 'RU');
   setText('themeToggle', stonewallTheme === 'dark' ? t('themeToLight') : t('themeToDark'));
@@ -405,6 +606,34 @@ function setupScanInfoHandlers() {
   });
 }
 
+function setupFindingsControls() {
+  const select = document.getElementById('findingsSort');
+  if (select) {
+    select.innerHTML = STONEWALL_FINDING_SORTS.map((mode) => `<option value="${mode}"></option>`).join('');
+    select.value = stonewallFindingsSort;
+    select.addEventListener('change', () => {
+      stonewallFindingsSort = STONEWALL_FINDING_SORTS.includes(select.value) ? select.value : 'danger-desc';
+      localStorage.setItem(STONEWALL_SORT_STORAGE_KEY, stonewallFindingsSort);
+      renderFindings(stonewallLastResult?.findings ?? []);
+      logger.info('scan', `Findings sort changed to ${stonewallFindingsSort}`);
+    });
+  }
+
+  document.getElementById('findingsFilter')?.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-filter]');
+    if (!button) {
+      return;
+    }
+    stonewallFindingsFilter = button.dataset.filter;
+    renderFindings(stonewallLastResult?.findings ?? []);
+  });
+
+  document.getElementById('findingsSearch')?.addEventListener('input', (event) => {
+    stonewallFindingsQuery = event.target.value;
+    renderFindings(stonewallLastResult?.findings ?? []);
+  });
+}
+
 function setupHandlers() {
   document.querySelectorAll('a.external-link').forEach((link) => {
     link.addEventListener('click', async (event) => {
@@ -458,12 +687,17 @@ function setupHandlers() {
   document.getElementById('saveOpentipKey')?.addEventListener('click', () => saveKey('opentip_api_key', 'opentipKeyInput', 'keySaved'));
 
   document.getElementById('updateDb')?.addEventListener('click', async () => {
+    stonewallUpdateInflight = true;
+    stonewallLogLines = [];
+    renderLog();
     showScanMessage(t('updateDbBusy'), 'info');
     try {
       const message = await invokeCommand('update_db');
       showScanMessage(localizeValue(message), 'ok');
+      stonewallUpdateInflight = false;
       await refreshStatus();
     } catch (error) {
+      stonewallUpdateInflight = false;
       logger.error('update', `Database update failed: ${formatError(error)}`);
       showScanMessage(formatError(error), 'danger');
     }
@@ -484,6 +718,9 @@ function setupHandlers() {
   });
   document.getElementById('scanFull')?.addEventListener('click', () => {
     runScan({ full: true });
+  });
+  document.getElementById('scanMemory')?.addEventListener('click', () => {
+    runScan({ memory: true });
   });
   document.getElementById('openReport')?.addEventListener('click', async () => {
     if (!stonewallHtmlPath) {
@@ -521,6 +758,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setupTabs();
   setupTranslationsHandlers();
   setupScanInfoHandlers();
+  setupFindingsControls();
   renderBridge();
   listenScanLogs();
   setupHandlers();

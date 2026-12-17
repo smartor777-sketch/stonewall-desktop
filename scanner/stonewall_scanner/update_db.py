@@ -13,6 +13,7 @@ import os
 import re
 import urllib.error
 import urllib.parse
+import time
 import urllib.request
 import zipfile
 
@@ -25,7 +26,7 @@ HEX64 = re.compile(rb"^[0-9a-fA-F]{64}$")
 
 
 def download(url, headers=None, label=""):
-    req = urllib.request.Request(url, headers={"User-Agent": "glassbox-antivirus-updater/1.0", **(headers or {})})
+    req = urllib.request.Request(url, headers={"User-Agent": "stonewall-desktop-updater/1.0", **(headers or {})})
     with urllib.request.urlopen(req, timeout=120) as r:
         total = int(r.headers.get("Content-Length") or 0)
         buf = io.BytesIO()
@@ -41,6 +42,13 @@ def download(url, headers=None, label=""):
             print(msg, end="", flush=True)
         print()
         return buf.getvalue()
+
+
+def blob_preview(data, n=128):
+    head = data[:n]
+    hex_part = head[:32].hex() + ("…" if len(head) > 32 else "")
+    printable = "".join(chr(b) if 32 <= b < 127 else "." for b in head)
+    return f"{len(data)} байт, первые {min(len(head), n)}: {hex_part} | {printable}"
 
 
 def update_hashes(auth_key):
@@ -63,23 +71,37 @@ def update_hashes(auth_key):
         return None
 
     hashes = set()
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            for name in z.namelist():
-                with z.open(name) as f:
-                    for line in f:
+    last_error = "неизвестная ошибка"
+    for attempt in range(2):
+        try:
+            raw = download(MB_FULL_URL.format(key=urllib.parse.quote(auth_key.strip(), safe="")),
+                           {"Auth-Key": auth_key.strip()}, "MalwareBazaar")
+            if len(hashes) == 0:
+                try:
+                    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                        for name in z.namelist():
+                            with z.open(name) as f:
+                                for line in f:
+                                    line = line.strip()
+                                    if HEX64.match(line):
+                                        hashes.add(bytes.fromhex(line.decode()))
+                except zipfile.BadZipFile:
+                    for line in raw.splitlines():
                         line = line.strip()
                         if HEX64.match(line):
                             hashes.add(bytes.fromhex(line.decode()))
-    except zipfile.BadZipFile:
-        # Иногда сервер отдаёт текст вместо архива (например, сообщение об ошибке).
-        for line in raw.splitlines():
-            line = line.strip()
-            if HEX64.match(line):
-                hashes.add(bytes.fromhex(line.decode()))
+        except urllib.error.HTTPError as e:
+            last_error = f"HTTP {e.code}"
+        except Exception as e:
+            last_error = str(e).replace(auth_key, "***")
+        if len(hashes) >= 1000:
+            break
+        if attempt == 0:
+            print(f"    Повторная попытка через 5 секунд ({last_error})…")
+            time.sleep(5)
     if len(hashes) < 1000:
         print(f"[!] В ответе слишком мало хешей ({len(hashes)}) — похоже, сервер вернул ошибку. База не изменена.")
-        print("    Начало ответа:", raw[:200].decode("utf-8", "replace"))
+        print("    " + blob_preview(raw if 'raw' in dir() else b"", 160))
         return None
     hashes.add(bytes.fromhex(common.EICAR_SHA256))  # для самопроверки
     data = b"".join(sorted(hashes))
@@ -148,7 +170,7 @@ def run(args):
     info["rules"] = n_rules
     info["updated"] = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
     common.save_db_info(info)
-    print("[+] Готово. Проверить базы: glassbox selftest")
-    print("    Запустить проверку компьютера: glassbox scan --elevate")
+    print("[+] Готово. Проверить базы: stonewall selftest")
+    print("    Запустить проверку компьютера: stonewall scan --elevate")
     return 0
 

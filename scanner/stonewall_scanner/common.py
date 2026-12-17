@@ -4,10 +4,10 @@ import json
 import os
 import sys
 
-APP_NAME = "glassbox-antivirus"
+APP_NAME = "stonewall-desktop"
 # Имя папки данных осталось от первого названия проекта, чтобы у тех,
 # кто уже пользуется сканером, не потерялись ключи, базы и отчёты.
-DATA_DIR_NAME = "glassbox-scanner"
+DATA_DIR_NAME = "stonewall-desktop"
 __version__ = "0.1.0"
 
 IS_WIN = os.name == "nt"
@@ -20,8 +20,8 @@ BUILTIN_RULES_DIR = os.path.join(PKG_DIR, "rules")
 def default_data_dir():
     """Папка данных по умолчанию.
 
-    Windows: %LOCALAPPDATA%\\glassbox-scanner
-    Linux:   ~/.local/share/glassbox-scanner
+    Windows: %LOCALAPPDATA%\\stonewall-desktop
+    Linux:   ~/.local/share/stonewall-desktop
     """
     if IS_WIN:
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -42,12 +42,12 @@ def normalize_path(path):
 def _data_dir():
     """Возвращает (папка данных, откуда взята).
 
-    Порядок: переменная окружения GLASSBOX_HOME → своя папка из home.txt → папка по умолчанию.
+    Порядок: переменная окружения STONEWALL_SCANNER_HOME → своя папка из home.txt → папка по умолчанию.
     """
-    if os.environ.get("GLASSBOX_HOME"):
+    if os.environ.get("STONEWALL_SCANNER_HOME"):
         # При --elevate папка передаётся новому окну через переменную; сохраняем, откуда она была взята.
-        src = os.environ.get("GLASSBOX_HOME_FROM", "env")
-        return normalize_path(os.environ["GLASSBOX_HOME"]), (src if src in ("env", "custom", "default") else "env")
+        src = os.environ.get("STONEWALL_SCANNER_HOME_FROM", "env")
+        return normalize_path(os.environ["STONEWALL_SCANNER_HOME"]), (src if src in ("env", "custom", "default") else "env")
     try:
         with open(HOME_POINTER_FILE, encoding="utf-8-sig") as f:
             custom = f.read().strip()

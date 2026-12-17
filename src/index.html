@@ -117,6 +117,7 @@
           <div class="actions">
             <button id="scanFast" type="button" data-requires-tauri data-i18n="scanFast">Быстрая проверка</button>
             <button id="scanFull" type="button" data-requires-tauri data-i18n="scanFull">Полная проверка</button>
+            <button id="scanMemory" type="button" data-requires-tauri data-i18n="scanMemory">Проверка памяти</button>
             <button id="cancelScan" type="button" class="hidden" data-i18n="cancelScan">Отмена проверки</button>
             <button id="openReport" type="button" data-requires-tauri data-i18n="openReport">Открыть HTML-отчёт</button>
           </div>
@@ -125,6 +126,12 @@
           <div id="scan-summary" class="summary hidden"></div>
           <button id="toggleResults" type="button" class="pill hidden" data-i18n="toggleResults">Показать результаты тестирования</button>
           <div id="scan-results" class="hidden">
+            <div id="findingsToolbar" class="findings-toolbar hidden">
+              <input id="findingsSearch" class="findings-search" type="search" data-i18n-placeholder="searchPlaceholder" autocomplete="off" spellcheck="false" />
+              <div id="findingsFilter" class="chip-group" role="group" aria-label="Фильтр по уровню опасности"></div>
+              <label class="sort-label" for="findingsSort" data-i18n="sortLabel">Сортировка</label>
+              <select id="findingsSort"></select>
+            </div>
             <div id="scan-findings" class="findings"></div>
           </div>
 
@@ -138,6 +145,7 @@
               <h2 id="scanInfoTitle" data-i18n="scanInfoTitle">О проверке</h2>
               <p id="scanQuickInfo" data-i18n="scanQuickInfo"></p>
               <p id="scanFullInfo" data-i18n="scanFullInfo"></p>
+              <p id="scanMemoryInfo" data-i18n="scanMemoryInfo"></p>
               <button id="scanInfoClose" type="button" data-i18n="scanInfoClose">Закрыть</button>
             </div>
           </div>
@@ -149,7 +157,6 @@
             <button id="updateDb" type="button" data-requires-tauri data-i18n="updateDb">Обновить базы</button>
             <button id="quarantine" type="button" data-i18n="quarantine">Карантин</button>
           </div>
-          <p class="hint" data-i18n="futureActions">Эти кнопки подключаются на следующих этапах.</p>
         </section>
       </div>
 

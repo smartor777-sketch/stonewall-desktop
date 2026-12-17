@@ -1,6 +1,6 @@
 # Локальная копия сканера
 
-Содержимое `scanner/glassbox_antivirus/` — снимок открытого проекта
+Содержимое `scanner/stonewall_scanner/` — снимок открытого проекта
 [glassbox-antivirus](https://github.com/AlexKorole/glassbox-antivirus),
 коммит `1bebafbc449d728398aa785bca427a1f74318f8c` от 27 ноября 2026 года.
 

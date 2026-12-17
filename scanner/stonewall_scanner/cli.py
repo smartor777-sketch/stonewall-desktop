@@ -1,4 +1,4 @@
-"""Командная строка: glassbox scan | update | selftest | quarantine | config."""
+"""Командная строка: stonewall scan | update | selftest | quarantine | config."""
 import argparse
 import getpass
 import os
@@ -20,9 +20,9 @@ def _elevate(argv):
     # и какую папку данных использовать.
     pkg_parent = os.path.dirname(common.PKG_DIR)
     code = (f"import os,sys;sys.path.insert(0,{pkg_parent!r});"
-            f"os.environ['GLASSBOX_HOME']={common.DATA_DIR!r};"
-            f"os.environ['GLASSBOX_HOME_FROM']={common.DATA_DIR_SOURCE!r};"
-            "from glassbox_antivirus.cli import main;sys.exit(main(sys.argv[1:]))")
+            f"os.environ['STONEWALL_SCANNER_HOME']={common.DATA_DIR!r};"
+            f"os.environ['STONEWALL_SCANNER_HOME_FROM']={common.DATA_DIR_SOURCE!r};"
+            "from stonewall_scanner.cli import main;sys.exit(main(sys.argv[1:]))")
     params = subprocess.list2cmdline(["-c", code] + args)
     rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
     if rc <= 32:
@@ -142,7 +142,7 @@ def _set_home(value, force, keep_old):
                 except OSError:
                     pass
     if common.DATA_DIR_SOURCE == "env":
-        print("[!] Сейчас задана переменная окружения GLASSBOX_HOME — пока она есть, используется она.")
+        print("[!] Сейчас задана переменная окружения STONEWALL_SCANNER_HOME — пока она есть, используется она.")
     return 0
 
 
@@ -248,6 +248,7 @@ QUICK_START = """быстрый старт:
   сохранить ключи VirusTotal и abuse.ch в настройках StoneWall Desktop
   «Обновить базы»                 скачать базы
   «Быстрая проверка» / «Полная проверка»   проверить компьютер
+  «Проверка памяти»              самая быстрая проверка — только память процессов
 
 подробнее о команде: КОМАНДА -h"""
 
@@ -272,6 +273,9 @@ def build_parser():
     update_db.add_arguments(u)
 
     sub.add_parser("selftest", help="проверить, что базы и правила работают")
+
+    b = sub.add_parser("bases", help="проверить доступность баз (хеши + правила), без проверки файлов")
+    b.add_argument("--json", action="store_true", help="машиночитаемый вывод — одна строка JSON")
 
     q = sub.add_parser("quarantine", help="карантин: add, list, restore, delete")
     quarantine.add_arguments(q)
@@ -325,6 +329,8 @@ def main(argv=None):
         return update_db.run(args)
     if args.cmd == "selftest":
         return scanner.selftest()
+    if args.cmd == "bases":
+        return scanner.bases_probe(bool(getattr(args, "json", False)))
     if args.cmd == "quarantine":
         return quarantine.run(args)
     if args.cmd == "config":

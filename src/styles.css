@@ -358,6 +358,84 @@ code {
   margin-top: 14px;
 }
 
+.findings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-alt);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--accent);
+}
+
+.chip.active {
+  background: var(--active-bg);
+  color: var(--text);
+}
+
+.chip.danger.active {
+  border-color: var(--danger);
+}
+
+.chip.warn.active {
+  border-color: var(--warn);
+}
+
+.chip.info.active {
+  border-color: var(--accent);
+}
+
+.sort-label {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.findings-toolbar select {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--button-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.findings-search {
+  flex: 1 1 200px;
+  min-width: 160px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.findings-search:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
 .card {
   padding: 12px 14px;
   margin-top: 10px;

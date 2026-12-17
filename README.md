@@ -17,7 +17,7 @@ GitHub: https://github.com/smartor777-sketch/stonewall-desktop/
 - Этап 1 — Tauri-мост, статус, вкладки, i18n, тема
 - Этап 2 — Python 3.10+ x64 detection, зависимости, ключи
 - Этап 3 — scan async + cancel + отчёт; частично прогресс
-- Этап 4 — карточки/сводка/HTML; частично (filters/search нет)
+- Этап 4 — карточки/сводка/HTML; частично (сортировка, фильтр по уровню и поиск по пути есть)
 - Этап 5 — update DB + keys; частично
 - История прошлых сканов и SQLite — в плане, ещё не реализовано
 
@@ -38,7 +38,7 @@ npm run check:js
 
 ## Данные и настройки
 
-`%LOCALAPPDATA%\stonewall-desktop` (`STONEWALL_HOME` override; сканеру передаётся `GLASSBOX_HOME`):
+`%LOCALAPPDATA%\stonewall-desktop` (`STONEWALL_HOME` override; сканеру передаётся `STONEWALL_SCANNER_HOME`):
 
 - `config.json` — `vt_api_key`, `abusech_auth_key`, атомарно `tmp+rename`, **не коммитить**;
 - `db`, `reports`, `quarantine`, `local_rules`, `logs`, (план) `history`, (план) `stonewall.db`.

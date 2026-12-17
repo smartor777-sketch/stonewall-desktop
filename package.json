@@ -3,10 +3,12 @@
   "version": "0.3.7",
   "private": true,
   "type": "module",
-  "description": "StoneWall Desktop — GUI shell for glassbox-antivirus (Tauri + Python)",
+  "description": "StoneWall Desktop — GUI shell for the stonewall scanner (formerly glassbox-antivirus) (Tauri + Python)",
   "scripts": {
     "check:js": "node --check src/main.js && node --check src/utils/logger.js && node --check src/locales/ru.js && node --check src/locales/en.js",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "start": "tauri dev"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

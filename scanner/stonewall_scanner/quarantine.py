@@ -5,11 +5,11 @@
 (XOR), поэтому случайно запустить его оттуда нельзя.
 
 Примеры:
-  glassbox quarantine add "C:\\Users\\Me\\AppData\\Roaming\\evil.exe"
-  glassbox quarantine add "C:\\...\\evil.exe" --kill     (сначала завершить процесс)
-  glassbox quarantine list
-  glassbox quarantine restore 20261126_171500_evil.exe
-  glassbox quarantine delete 20261126_171500_evil.exe
+  stonewall quarantine add "C:\\Users\\Me\\AppData\\Roaming\\evil.exe"
+  stonewall quarantine add "C:\\...\\evil.exe" --kill     (сначала завершить процесс)
+  stonewall quarantine list
+  stonewall quarantine restore 20261126_171500_evil.exe
+  stonewall quarantine delete 20261126_171500_evil.exe
 """
 import datetime
 import hashlib
