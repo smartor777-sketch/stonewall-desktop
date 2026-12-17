@@ -1645,6 +1645,8 @@ def add_arguments(ap):
                     help="проверить только память процессов — самый быстрый режим (без файлов и автозагрузки)")
     ap.add_argument("--paths-only", action="store_true",
                     help="проверять только указанные пути (не добавлять быстрые/полные корни)")
+    ap.add_argument("--incremental", action="store_true",
+                    help="инкремент: пропускать неизменившиеся папки по индексу mtime/size (путь — данные скана)")
     ap.add_argument("--no-vt", action="store_true", help="не обращаться к VirusTotal")
     ap.add_argument("--no-opentip", action="store_true", help="не обращаться к Kaspersky OpenTIP")
     ap.add_argument("--offline", action="store_true",

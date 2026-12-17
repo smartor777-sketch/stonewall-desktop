@@ -11,3 +11,7 @@ tests/golden/fixture/
 tests/golden/gold/
 start-dev.log
 
+
+stonewall-core/target/
+start-dev.log
+

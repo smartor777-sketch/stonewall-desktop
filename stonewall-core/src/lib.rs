@@ -131,8 +131,55 @@ pub fn bases_report(dir: &Path) -> BasesReport {
     }
 }
 
-/// Слайс #2 (следующий): `hashes.bin` содержит `HashDB.__contains__` тем же двоичным поиском →
-/// здесь заглушка-паритет по счёту; поиск включим в слайсе #2 с golden-арбитражем.
-pub fn hashes_contains(_dir: &Path, _sha: &str) -> bool {
+fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    let hex = hex.trim();
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(32);
+    for chunk in hex.as_bytes().chunks(2) {
+        let hi = match chunk[0] {
+            b'0'..=b'9' => chunk[0] - b'0',
+            b'a'..=b'f' => chunk[0] - b'a' + 10,
+            b'A'..=b'F' => chunk[0] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match chunk[1] {
+            b'0'..=b'9' => chunk[1] - b'0',
+            b'a'..=b'f' => chunk[1] - b'a' + 10,
+            b'A'..=b'F' => chunk[1] - b'A' + 10,
+            _ => return None,
+        };
+        out.push(hi * 16 + lo);
+    }
+    Some(out)
+}
+
+/// Слайс #2: тот же двоичный поиск, что `HashDB.__contains__` в Python — файл 32-байтовых записей,
+/// лексикографическое сравнение сырых байтов (hex-вход → 32 байта, нижний регистр).
+pub fn hashes_contains(dir: &Path, sha_hex: &str) -> bool {
+    let data = match std::fs::read(db_path(dir, HASHES_FILE)) {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    if data.len() % 32 != 0 {
+        return false;
+    }
+    let key = match hex_to_bytes(sha_hex) {
+        Some(k) => k,
+        None => return false,
+    };
+    let records = data.len() / 32;
+    let mut lo: i64 = 0;
+    let mut hi: i64 = records as i64;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let cur = &data[mid as usize * 32..(mid as usize + 1) * 32];
+        match cur.cmp(&key[..]) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return true,
+        }
+    }
     false
 }
