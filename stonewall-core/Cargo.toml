@@ -1,0 +1,17 @@
+[package]
+name = "stonewall-core"
+version = "0.1.0"
+edition = "2021"
+description = "StoneWall core: локальные базы и контракт-отчёт (paritу-шаг #1 для strangler-перехода)"
+
+[lib]
+name = "stonewall_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stonewall-core-bases"
+path = "src/bin/bases.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

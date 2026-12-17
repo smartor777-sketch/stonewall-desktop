@@ -1419,6 +1419,8 @@ def bases_probe(json_output=False):
             imphash_count = sum(1 for line in f if line.strip())
     except OSError:
         imphash_count = 0
+    h_group = f"{hash_count:,}".replace(",", " ")
+    r_group = f"{rules_count:,}".replace(",", " ")
     ready = error is None and (hash_count + rules_count) > 0
     record = {
         "ok": ready,
@@ -1427,7 +1429,7 @@ def bases_probe(json_output=False):
         "imphashes": imphash_count,
         "updated": info.get("updated", ""),
         "detail": error
-        or (f"{hash_count:,} хешей, {rules_count:,} правил".replace(",", " ") if (hash_count + rules_count) > 0
+        or (f"{h_group} хешей, {r_group} правил" if (hash_count + rules_count) > 0
             else "базы не загружены — нажмите «Обновить базы» в StoneWall Desktop"),
     }
 
