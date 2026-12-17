@@ -801,6 +801,15 @@ class Scanner:
 
     def scan_roots(self):
         roots = []
+        if getattr(self.args, "paths_only", False):
+            roots += self.args.paths or []
+            seen, out = set(), []
+            for r in roots[:]:
+                k = Places.k(r)
+                if k not in seen and os.path.exists(r):
+                    seen.add(k)
+                    out.append(r)
+            return out
         if self.args.full:
             if IS_WIN:
                 for part in psutil.disk_partitions(all=False):
@@ -1632,8 +1641,8 @@ def add_arguments(ap):
     ap.add_argument("--no-memory", action="store_true", help="не проверять память процессов")
     ap.add_argument("--memory-only", action="store_true",
                     help="проверить только память процессов — самый быстрый режим (без файлов и автозагрузки)")
-    ap.add_argument("--incremental", action="store_true",
-                    help="инкремент: пропускать целые неизменившиеся папки по индексу mtime/size (путь — данные скана)")
+    ap.add_argument("--paths-only", action="store_true",
+                    help="проверять только указанные пути (не добавлять быстрые/полные корни)")
     ap.add_argument("--no-vt", action="store_true", help="не обращаться к VirusTotal")
     ap.add_argument("--no-opentip", action="store_true", help="не обращаться к Kaspersky OpenTIP")
     ap.add_argument("--offline", action="store_true",

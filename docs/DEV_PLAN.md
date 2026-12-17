@@ -75,7 +75,7 @@
 
 - [ ] Создать репозиторий `stonewall-desktop`, сохранить лицензию MIT и ссылку на оригинал.
 - [x] Vendored `scanner/stonewall_scanner/`, pinned upstream commit в `scanner/UPSTREAM.md`; не используем PyPI `glassbox-antivirus`.
-- [ ] Собрать **golden-тесты**: эталонные JSON/HTML-отчёты на контрольном наборе (EICAR, пара безопасных `.exe`/`.ps1`, `python -m stonewall_scanner scan --fast --offline --no-vt`). Это понадобится и для Tauri, и позже для Rust.
+- [x] Собрать **golden-тесты**: `tests/golden/run.py` (fixture: EICAR + подписанный `.exe` + двойное расширение + `.ps1`; `--fast --offline --no-vt --no-memory --paths-only --incremental`; нормализация времени/путей/машины; JSON-контракт с обнулёнными `processes`/`autoruns`; HTML опционально `--html`; `--self-check` идемпотентный 0). Арбитр для §7 слайсов.
 - [ ] Зафиксировать требуемую версию Python: **3.10+ x64**, приоритет — `py -3-64`, затем `%LocalAppData%\Programs\Python\Python3xx\python.exe`, затем реестр `HKCU\Software\Python\PythonCore`.
 - [x] Своя папка данных: `%LOCALAPPDATA%\stonewall-desktop` (переопределяется `STONEWALL_HOME`); при запуске сканера передаётся как `STONEWALL_SCANNER_HOME`.
 

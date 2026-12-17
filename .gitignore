@@ -6,3 +6,8 @@ __pycache__/
 *.log
 .DS_Store
 Thumbs.db
+
+tests/golden/fixture/
+tests/golden/gold/
+start-dev.log
+
