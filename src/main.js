@@ -340,7 +340,11 @@ function renderFindings(findings) {
       const vtLink = (finding.virusTotalUrl ?? '').startsWith(STONEWALL_VT_PREFIX)
         ? `<a href="${escapeHtml(finding.virusTotalUrl)}" target="_blank" rel="noreferrer">VirusTotal</a>`
         : '';
-      return `
+      const parts = [];
+      if (finding.imphash) {
+        parts.push(`<p class="hint">${escapeHtml(t('imphash'))}: <code>${escapeHtml(finding.imphash)}</code></p>`);
+    }
+    return `
         <article class="card ${escapeHtml(finding.level)}">
           <div class="card-head">
             <strong>${escapeHtml(finding.path)}</strong>
@@ -348,6 +352,7 @@ function renderFindings(findings) {
           </div>
           <ul class="reasons">${reasons}</ul>
           <p class="hint">${escapeHtml(t('source'))}: ${escapeHtml((finding.sources ?? []).join(', '))}</p>
+          ${parts.join('\n')}
           <p class="hint">${escapeHtml(finding.context)}${finding.signature ? ` · ${escapeHtml(t('signature'))}: ${escapeHtml(finding.signature)}` : ''} ${vtLink}</p>
         </article>`;
     })
@@ -450,6 +455,7 @@ async function runScan(options) {
     showScanMessage(t('scanOnlyInApp'), 'warn');
     return;
   }
+  const opts = Object.assign({ incremental: true }, options || {});
 
   stonewallLogLines = [];
   stonewallFindingsFilter = 'all';

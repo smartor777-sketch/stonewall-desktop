@@ -69,6 +69,7 @@ export const messages = {
   sortPathAsc: 'By path: A→Z',
   sortPathDesc: 'By path: Z→A',
   filterAll: 'All',
+  imphash: 'import hash',
   scanMemory: 'Memory check',
   scanMemoryInfo: 'Memory check — the fastest mode: only process memory is checked (injected code, memory regions that are writable and executable at the same time, YARA against memory of unsigned processes outside system folders). Files and autoruns are not checked — a quick look, not a replacement for a full scan.',
   hashes: 'hashes',

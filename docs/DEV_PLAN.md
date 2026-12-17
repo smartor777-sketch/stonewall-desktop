@@ -254,11 +254,30 @@ stonewall-desktop/
 
 ---
 
-## 7. Перспектива: полный переход на Rust
+## 7. Переход на Rust — strangler через контракт (начинать можно уже сейчас, постепенно)
 
-**Это отдельный проект, не часть описанных выше этапов.** Делать его имеет смысл, если нужен один нативный бинарник без Python, без pip и с прямой интеграцией в Tauri.
+**Почему сейчас и почему не «переписать сканер».** Мост уже устроен как black-box: UI → `scan.rs` → `python -m stonewall_scanner scan --no-open` → `report_*.json/html` → `report.rs` парсит ту же схему. Значит ядро можно заменять **по слайсам, по одному контракту**, с флагом `--engine py|rust` и golden-тестами как арбитром: ни одна «особенность Python» не ломает UI, пока JSON-отчёт совпадает (схема — и есть шов; imphash, verdict_cache, imphashes.txt, dirs-индекс мы специально делали в форматах, читаемых обоими языками).
 
-### Целевая архитектура
+**«Особенности Python-функций» → куда ложатся:**
+- `pefile` (PE-заголовки, энтропия, imphash, подписи) → `object`/`exe` crate + свой imphash через `object::pe::ImageImportDescriptor`; энтропия — 5 строк. Формат imphash уже общий (`imphashes.txt`).
+- `yara-python` per-file match → **yara-x крейт в коре** (это и есть ответ на pip-шутку: YARA-X делаем ОДИН раз, в Rust, без двойной миграции).
+- `winmem` уже почти raw (VirtualQueryEx/MEM_PRIVATE/MZ через ctypes) → `windows::Win32::System::ProcessStatus::MemoryBasicInformation` — то же самое, только без ctypes-обёртки.
+- `psutil.process_iter`/`memory_maps(grouped=True)` → `windows`-crate (Process32First/TH32CS_SNAPPROCESS, GetExtendedTcpTable, module list) — самое объёмное: ~1 строка Python → ~100 строк Rust, но уже не «переписывание» — портируется одна функция за раз.
+- `run_powershell(Get-AuthenticodeSignature)` → `WinTrust` (`WinVerifyTrust`) напрямую — УБЕРАЕТ то, что в Python было батчем по 300 путей.
+- Эвристики (CMD_PATTERNS таблицу баллов −20…+100, ранги 20/40/80, DOUBLE_EXT_RE/SYSTEM_NAMES) — переносятся как данные (те же regex + числа), логика не меняется.
+- Коллекторы Linux-файлов (`IS_WIN`-ветки) — Rust-версия может быть только Windows; desktop и так Windows-only, CLI-файлы на Linux остаются Python-режиму (`--engine py`).
+
+**Порядок слайсов (каждый самодостаточен, переключение — один флаг в scan.rs):**
+1. **Golden-контракт (этап 0/9)** — эталонные JSON/HTML (EICAR, безопасный `.exe`/`.ps1`, упакованный, `python -m stonewall_scanner scan --fast --offline --no-vt`) как референс для диффа. Сначала это.
+2. **`stonewall-core` crate + `bases`-parity**: загрузка `hashes.bin` (тот же двоичный поиск по 32 байта), `imphashes.txt`, `cache/scan_cache.json` (JSON-схема наша); команда выдаёт тот же `bases --json`. НОЛЬ python-измов, ноль трогания scan-пути — первый слайс без риска.
+3. Хеш-проверка в scan-пути (`scan_one` для файлов ≥ найденный-in-hashdb вердикт) — под `--engine rust`, сравнение диффом на golden-наборе.
+4. imphash + verdict_cache + dirs-индекс в коре (форматы уже общие — перенос без изменений схемы).
+5. YARA→yara-x (крейт), энтропия; отчёт (serde JSON + HTML-шаблон, те же тексты/«ограничения проверки» — то же/те же пункты; полностью та же paginacja... те же пояснения).
+6. `cli.py`→`clap` те же флаги/exit codes `0/1/2`; Windows-коллекторы (процессы, реестр автозагрузки, службы/задания), winmem, подписи WinTrust, update HTTP+zip (те же URL/UA), карантин XOR.
+
+**Когда переключать UI:** только когда `--engine rust` диффом по golden-набору совпал с `--engine py` (пути/время не сравниваем), и матрицей Win10/11 × Python-отсутствует/32-bit/… — Python остаётся фолбэком навсегда, если хочешь, или до удаления через 2–3 релиза.
+
+### Целевая архитектура (как было, без изменений)
 
 ```
 stonewall-core/     # библиотека: коллекторы, проверки, отчёт (serde)
@@ -381,8 +400,8 @@ stonewall-desktop/    # вызывает stonewall-core напрямую, без
 - [x] 1. **Short-circuit по known-bad хешу:** совпал hashdb → пропустить YARA (~5 строк в `scan_one`). Сделано 17.12.2026.
 - [x] 2. **Early exit YARA:** `break` после критичного правила (score ≥ 100) (~5 строк). Сделано 17.12.2026.
 - [x] 3. **Кэш вердиктов** `sha256 → verdict + TTL` (7 дней) — `verdict_cache.py`; плюс индекс путей (mtime+size → sha256, не перечитываем неизменившиеся файлы). Сохранение в `<STONEWALL_SCANNER_HOME>/cache/scan_cache.json`, `--clear-cache`. Сделано 17.12.2026.
-- [ ] 4. **Кэш VT-запросов** на 7 дней (`sha256 → результат`); экономия лимита API.
-- [ ] 5. **Миграция `yara-python` → `yara-x`** (Python-биндинги); 5–10× на regex-правилах.
-- [ ] 6. **imphash** для PE-файлов + база known-bad imphash; ловля перекомпилированных вариантов.
-- [ ] 7. **Инкрементальный скан** через USN Journal; кратный выигрыш для `--full`.
+- [ ] 4. **Кэш VT-запросов** на 7 дней (`sha256 → результат`); маленький, **уходит в хвост**: из РФ VT заблокирован (сброс соединения) — по флагу, когда появится VPN.
+- [ ] 5. **YARA-X**: НЕ pip-шаг для Python-ядра — ядро уходит в `stonewall-core` (Rust), YARA-X берётся оттуда крейтом `yara-x` (cargo; нативный, без pip и без двойной миграции). В Python-скане до порта остаётся `yara-python`. Переносится в §7/порядок порта: сначала контракт-отчёт (JSON уже общий), затем хеш-база + imphash (формат `imphashes.txt` переносится как есть), затем YARA→yara-x.
+- [x] 6. **imphash** для PE-файлов + база known-bad imphash (`imphashes.txt`, append-only) — сделано 17.12.2026; считается pefile'ом в deep-проверке, +25 к баллу при совпадении, автозаполнение при score≥100, показ в карточках/отчёте, счётчик в `bases --json`.
+- [x] 7. **Инкрементальный скан** через stat/mtime-индекс папок — сделано 17.12.2026: `verdict_cache.dirs` (mtime+size → prune целой папки без stat'а детей), `--incremental` (desktop шлёт всегда), счётчики `dirs_scanned/dirs_skipped` в статистике. **USN-journal read — вынесено в follow-up** (имена файлов по file reference — хрупко/часто без админа; основной выигрыш повторных сканов уже даёт индекс путей + prune папок — переносится в Rust-коре 1:1 той же JSON-схемой `scan_cache.json`).
 - [ ] 8. **ML-сигнал** (EMBER/LightGBM) — только как балл, не вердикт; после пунктов 1–7.

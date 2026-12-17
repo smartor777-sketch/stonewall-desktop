@@ -85,15 +85,16 @@
 | 2 | Early exit YARA: `break` после совпадения со score ≥ 100 | ✅ сделано 17.12.2026 | там же (тот же цикл) |
 | 3 | Кэш вердиктов `sha256 → verdict + TTL` + индекс путей (mtime/size → sha256) | ✅ сделано 17.12.2026 | `scanner/stonewall_scanner/verdict_cache.py` + `scanner.py` (`scan_one`, `run`, `--clear-cache`) |
 | 4 | Кэш VT-запросов на 7 дней | ❌ не начато | — |
-| 5 | Миграция `yara-python` → `yara-x` (5–10× на regex-правилах) | ❌ не начато | — |
-| 6 | imphash для PE + база known-bad imphash | ❌ не начато | — |
-| 7 | Инкрементальный скан через USN Journal | ❌ не начато | — |
+| 5 | YARA-X | ✱ перенесено: живёт в Rust-коре (`yara-x` крейт, cargo), не pip — до порта остаётся yara-python; см. §7 | — |
+| 6 | imphash для PE + база known-bad imphash | ✅ сделано 17.12.2026 | `scanner/stonewall_scanner/imphash_db.py` + `scanner.py` (`imphash_of`, `entropy_check`, learn при score≥100) + `report.rs`/`main.js` карточки + `bases --json imphashes: N` |
+| 7 | Инкремент (stat/mtime-индекс папок + `--incremental`, desktop шлёт всегда; USN journal — follow-up) | ✅ сделано 17.12.2026 | `scanner/stonewall_scanner/verdict_cache.py` (dirs) + `scanner.py` (`collect_files`) + `scan.rs`/`main.js` флажок + счётчики `dirs_*` |
 | 8 | ML-сигнал (EMBER/LightGBM) только как балл, не вердикт | ❌ не начато | — |
 
 ---
 
 ## Недавние изменения
 
+- **17.12.2026** — imphash (п.6 очереди): `scanner/stonewall_scanner/imphash_db.py` + `scanner.py` (imphash_of в deep-проверке, +25 при совпадении, автозаполнение при score>=100), поле imphash в отчёте/карточках (`report.rs`, `main.js`, `imphash` в локалях), счётчик в `bases --json`. Прогон на копии python.exe с двойным расширением: imphash считается и доходит до JSON-отчёта.
 - **17.12.2026** — Диагностика запуска: «127.0.0.1 отказано в подключении» / «процесс закрывается сразу» — причина была в залоченном устаревшем `src-tauri\target\debug\stonewall-desktop.exe` (старый процесс держал файл, `cargo` не мог пересобрать; dev-сервер запускал осиротевший бинарник со старым конфигом и devUrl 127.0.0.1). Решение: убивать зависшие процессы (делает `start-dev.cmd`), пересобрать (`cargo build` чисто, exe жив ≥12с). В `main.rs` добавлены тихие диаг-хуки (`%TEMP%\sw-diag-panic.txt`, `sw-diag-run-err.txt` — пишутся только при панике/ошибке). Запуск dev — `start-dev.cmd` / `npm run dev`; ярлык на debug exe — не использовать. Заголовок окна «StoneWall Desktop v0.3.7».
 - **17.12.2026** — Удобства: (1) во время проверки строка статуса показывает таймер «Идёт проверка… · 1:23»; (2) «Обновить статус» в разделе Статус проверяет доступность баз по API (настоящая загрузка хешей + правил через `stonewall_scanner bases --json`), а не только наличие ключей/папки — строка «Обновление баз» теперь «1 201 804 хешей, 5 090 правил · обновлены 17.12.2026 · проверено по API: OK»; (3) кнопка «Проверка памяти» — самый быстрый режим (только память процессов, `--memory-only` в сканере + описание в «помощи» по режимам). `src/main.js`, `src/index.html`, `src/locales/ru|en.js`, `scanner/cli.py`, `scanner/scanner.py`, `src-tauri/src/scan.rs|setup.rs|main.rs`.
 - **17.12.2026** — Версия сборки в заголовке: окно «StoneWall Desktop v{CARGO_PKG_VERSION}» (Rust `.setup`), заголовок вкладки синхронизируется с `scanner_status.appVersion` (работает и в демо-режиме). `src-tauri/src/main.rs`, `src/main.js`.

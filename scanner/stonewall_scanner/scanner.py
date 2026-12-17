@@ -33,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import common
 from .common import IS_WIN
 from . import verdict_cache
+from . import imphash_db
 
 try:
     import psutil
@@ -248,6 +249,7 @@ class FileInfo:
         self.vt = None
         self.opentip = None
         self.error = None
+        self.imphash = ""
         self.lock = threading.Lock()
 
     def add(self, points, text):
@@ -460,6 +462,7 @@ class Scanner:
         self.autoruns = []
         self.notes = []
         self.stats = {"files_scanned": 0, "files_errors": 0, "files_cached": 0,
+                      "dirs_scanned": 0, "dirs_skipped": 0,
                       "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0}
         self.started = datetime.datetime.now()
         self.admin = winmem.is_admin() if IS_WIN else (os.geteuid() == 0)
@@ -472,6 +475,7 @@ class Scanner:
             self.cache = verdict_cache.VerdictCache(common.DATA_DIR)
         except Exception as e:
             print(f"[!] Кэш вердиктов недоступен: {e}")
+        self.imphash_db = imphash_db.ImphashDB(os.path.join(common.DATA_DIR, imphash_db.FILE_NAME))
 
     # -- служебное ----------------------------------------------------------
 
@@ -840,7 +844,10 @@ class Scanner:
     def collect_files(self):
         log("[3/7] Ищу файлы для проверки…")
         winsxs = Places.k(os.path.join(self.places.windir, "WinSxS"))
+        incremental = getattr(self.args, "incremental", False) and self.cache is not None
         count = 0
+        dirs_scanned = 0
+        dirs_skipped = 0
         for root in self.scan_roots():
             if os.path.isfile(root):
                 self.file(root).context("Указан для проверки вручную")
@@ -855,6 +862,19 @@ class Scanner:
                                and not os.path.islink(os.path.join(dirpath, d))]
                 if self.places.is_own(dk):
                     continue
+                dir_st = None
+                if incremental:
+                    try:
+                        dir_st = os.stat(dirpath)
+                    except OSError:
+                        pass
+                if dir_st is not None and self.cache.known_dir(dk, dir_st.st_size, getattr(dir_st, "st_mtime_ns", 0)):
+                    # Папка не менялась с прошлого скана: файлы внутри не трогаем (по-файлово всё равно
+                    # прикрыты path-индексом, но здесь экономим stat/enumeration целиком).
+                    dirnames[:] = []
+                    dirs_skipped += 1
+                    continue
+                dirs_scanned += 1
                 for fn in filenames:
                     p = os.path.join(dirpath, fn)
                     if self.want_file(p, fn):
@@ -862,7 +882,15 @@ class Scanner:
                         count += 1
                         if count % 2000 == 0:
                             log(f"      найдено файлов: {count}…")
-        log(f"      всего объектов к проверке: {len(self.files)}")
+                if self.cache is not None:
+                    try:
+                        st = os.stat(dirpath)
+                        self.cache.put_dir(dk, st.st_size, getattr(st, "st_mtime_ns", 0))
+                    except OSError:
+                        pass
+        self.stats["dirs_scanned"] = dirs_scanned
+        self.stats["dirs_skipped"] = dirs_skipped
+        log(f"      всего объектов к проверке: {len(self.files)} (папок просмотрено {dirs_scanned}, пропущено по индексу {dirs_skipped})")
 
     def _apply_quick_signs(self, fi):
         """Дешёвые проверки, зависящие от имени/пути и уже известного is_pe."""
@@ -983,6 +1011,8 @@ class Scanner:
         for fi in self.files.values():
             if not fi.exists:
                 continue
+            if fi.score >= 100:
+                self.imphash_db.learn(fi.imphash)
             executable = fi.is_executable
             unsigned = IS_WIN and fi.sig_status is not None and fi.sig_status != "Valid"
             if fi.sig_status == "HashMismatch":
@@ -1009,7 +1039,30 @@ class Scanner:
                     and not fi.tags & {"windows", "programfiles"}:
                 pi.add(10, f"Неподписанная программа держит соединения с интернетом ({len(pi.remotes)})")
 
+    def imphash_of(self, fi):
+        """Хеш таблицы импортов PE (pefile.get_imphash). Пусто для не-PE/битых файлов.
+
+        При совпадении с локальной базой known-bad imphash — +25 к баллам.
+        """
+        if not getattr(fi, "is_pe", False) or not fi.exists:
+            fi.imphash = ""
+            return ""
+        try:
+            import pefile
+            pe = pefile.PE(fi.path)
+            if getattr(pe, "DIRECTORY_ENTRY_IMPORT", None):
+                h = pe.get_imphash()
+                fi.imphash = str(h or "")
+                if fi.imphash and self.imphash_db is not None and fi.imphash.lower() in self.imphash_db:
+                    fi.add(25, "Хеш импортов совпадает с известным вредоносным (локальная база imphash)")
+                return fi.imphash
+        except Exception:
+            pass
+        fi.imphash = ""
+        return ""
+
     def entropy_check(self, fi):
+        self.imphash_of(fi)
         try:
             pe = pefile.PE(fi.path, fast_load=True)
             for s in pe.sections:
@@ -1316,7 +1369,7 @@ class Scanner:
             "stats": self.stats,
             "files": [{"path": f.path, "score": f.score, "reasons": f.reasons, "contexts": f.contexts,
                        "sha256": f.sha256, "size": f.size, "signature": f.sig_status, "signer": f.signer,
-                       "yara": f.yara, "virustotal": f.vt, "opentip": f.opentip} for f in files],
+                       "yara": f.yara, "virustotal": f.vt, "opentip": f.opentip, "imphash": getattr(f, "imphash", "") or ""} for f in files],
             "processes": [{"pid": p.pid, "name": p.name, "exe": p.exe, "cmdline": p.cmdline,
                            "parent": p.parent_name, "score": p.score, "reasons": p.reasons,
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
@@ -1351,11 +1404,18 @@ def bases_probe(json_output=False):
 
     hash_count = len(hashdb) if hashdb else 0
     rules_count = common.count_rules(rules) if rules else 0
+    imphash_count = 0
+    try:
+        with open(os.path.join(common.DATA_DIR, imphash_db.FILE_NAME), "r", encoding="utf-8") as f:
+            imphash_count = sum(1 for line in f if line.strip())
+    except OSError:
+        imphash_count = 0
     ready = error is None and (hash_count + rules_count) > 0
     record = {
         "ok": ready,
         "hashdb": hash_count,
         "rules": rules_count,
+        "imphashes": imphash_count,
         "updated": info.get("updated", ""),
         "detail": error
         or (f"{hash_count:,} хешей, {rules_count:,} правил".replace(",", " ") if (hash_count + rules_count) > 0
@@ -1433,6 +1493,8 @@ def file_card(fi):
         line.append(f"Подпись: {esc(sig)}" + (f" — {esc(fi.signer)}" if fi.signer else ""))
     if fi.size is not None:
         line.append(f"Размер: {fi.size:,} байт".replace(",", " "))
+    if fi.imphash:
+        line.append(f"Imphash: <code>{esc(fi.imphash)}</code>")
     if fi.sha256:
         line.append(f"SHA-256: <code>{fi.sha256}</code> · "
                     f"<a href='https://www.virustotal.com/gui/file/{fi.sha256}' target='_blank'>открыть на VirusTotal</a>")
@@ -1570,6 +1632,8 @@ def add_arguments(ap):
     ap.add_argument("--no-memory", action="store_true", help="не проверять память процессов")
     ap.add_argument("--memory-only", action="store_true",
                     help="проверить только память процессов — самый быстрый режим (без файлов и автозагрузки)")
+    ap.add_argument("--incremental", action="store_true",
+                    help="инкремент: пропускать целые неизменившиеся папки по индексу mtime/size (путь — данные скана)")
     ap.add_argument("--no-vt", action="store_true", help="не обращаться к VirusTotal")
     ap.add_argument("--no-opentip", action="store_true", help="не обращаться к Kaspersky OpenTIP")
     ap.add_argument("--offline", action="store_true",

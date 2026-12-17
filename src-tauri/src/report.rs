@@ -20,6 +20,7 @@ pub struct UiFinding {
     pub context: String,
     pub signature: String,
     pub sha256: String,
+    pub imphash: String,
     pub virus_total_url: String,
     pub sources: Vec<String>,
 }
@@ -143,6 +144,7 @@ fn sources_from(value: &Value, reasons: &[UiReason], is_process: bool) -> Vec<St
 fn finding_from(value: &Value, is_process: bool) -> UiFinding {
     let score = value.get("score").and_then(Value::as_i64).unwrap_or_default();
     let sha256 = as_string(value.get("sha256"));
+    let imphash = as_string(value.get("imphash"));
     let path = if is_process {
         let exe = as_string(value.get("exe"));
         if exe.is_empty() {
@@ -170,6 +172,7 @@ fn finding_from(value: &Value, is_process: bool) -> UiFinding {
             format!("https://www.virustotal.com/gui/file/{sha256}")
         },
         sha256,
+        imphash,
         sources,
     }
 }

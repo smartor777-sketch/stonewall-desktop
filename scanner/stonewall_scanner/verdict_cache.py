@@ -28,6 +28,7 @@ class VerdictCache:
         self.ttl = ttl
         self.verdicts = {}  # sha256 -> {is_pe, reasons, yara, ts}
         self.paths = {}     # absolute path -> {size, mtime_ns, sha256, ts}
+        self.dirs = {}      # directory path -> {mtime_ns, ts} (инкремент: целые папки)
         self._load()
 
     def _load(self):
@@ -36,13 +37,16 @@ class VerdictCache:
                 data = json.load(f)
             verdicts = data.get("verdicts") if isinstance(data, dict) else None
             paths = data.get("paths") if isinstance(data, dict) else None
+            dirs = data.get("dirs") if isinstance(data, dict) else None
             if isinstance(verdicts, dict):
                 self.verdicts = verdicts
             if isinstance(paths, dict):
                 self.paths = paths
+            if isinstance(dirs, dict):
+                self.dirs = dirs
             self.prune()
         except Exception:
-            self.verdicts, self.paths = {}, {}
+            self.verdicts, self.paths, self.dirs = {}, {}, {}
 
     def prune(self):
         now = time.time()
@@ -50,19 +54,21 @@ class VerdictCache:
                          if isinstance(v, dict) and now - v.get("ts", 0) <= self.ttl}
         self.paths = {k: v for k, v in self.paths.items()
                       if isinstance(v, dict) and now - v.get("ts", 0) <= self.ttl}
+        self.dirs = {k: v for k, v in self.dirs.items()
+                     if isinstance(v, dict) and now - v.get("ts", 0) <= self.ttl}
 
     def save(self):
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"verdicts": self.verdicts, "paths": self.paths}, f, ensure_ascii=False)
+                json.dump({"verdicts": self.verdicts, "paths": self.paths, "dirs": self.dirs}, f, ensure_ascii=False)
             os.replace(tmp, self.path)
         except Exception:
             pass
 
     def clear(self):
-        self.verdicts, self.paths = {}, {}
+        self.verdicts, self.paths, self.dirs = {}, {}, {}
         try:
             if os.path.isfile(self.path):
                 os.remove(self.path)
@@ -95,6 +101,13 @@ class VerdictCache:
     def put_path(self, key, size, mtime_ns, sha256):
         self.paths[key] = {"size": size, "mtime": mtime_ns, "sha256": sha256, "ts": time.time()}
 
+    def known_dir(self, key, size, mtime_ns):
+        p = self.dirs.get(key)
+        return p is not None and p.get("size") == size and p.get("mtime") == mtime_ns
+
+    def put_dir(self, key, size, mtime_ns):
+        self.dirs[key] = {"size": size, "mtime": mtime_ns, "ts": time.time()}
+
     @property
     def counts(self):
-        return {"verdicts": len(self.verdicts), "paths": len(self.paths)}
+        return {"verdicts": len(self.verdicts), "paths": len(self.paths), "dirs": len(self.dirs)}

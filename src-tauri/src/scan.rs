@@ -31,6 +31,8 @@ pub struct ScanOptions {
     #[serde(default)]
     pub memory: bool,
     #[serde(default)]
+    pub incremental: bool,
+    #[serde(default)]
     pub no_memory: bool,
     #[serde(default)]
     pub no_vt: bool,
@@ -176,6 +178,9 @@ fn scan_blocking(
     }
     if options.memory {
         command.arg("--memory-only");
+    }
+    if options.incremental {
+        command.arg("--incremental");
     }
     if options.no_memory {
         command.arg("--no-memory");
