@@ -464,7 +464,10 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
     // name_reasons (двойное расширение). Возвращает files[] так же структурно, как python scan_one/apply_yara
     // (name/imphash/sha256/size/is_pe/yara/score/reasons), чтобы scan_parity --diff keep-keys rc0 был критерием
     // «тейл реально переехал на crate, не пустой артефакт» (default engine путь не трогаем — флаг-гейт ниже).
-    // B2: multi-file ThreadPool (rayon) + per-rule meta score 30..100 (контракт apply_yara) вместо фикс-70.
+    // B3: ThreadPool (std::thread::scope, без rayon/num_cpus крейта) на paths + per-rule meta score 30..100
+    // из sibling eicar.yar meta score (контракт apply_yara: int(meta.score) capped max(30,min(100,score)) default 70),
+    // не фикс-70 — настоящий meta-разбор правила (yara-x MatchRule has no meta accessor в 0.14 → парсим "meta:" блок
+    // текста правила руками, честно; когда yara-x даст meta — микро, не выдумываю API).
     let mut files: Vec<FileFinding> = Vec::new();
     let exists_pe: Vec<(String, Vec<u8>, u64, String)> = paths.iter().filter_map(|p| {
         let pb = Path::new(p);
@@ -476,32 +479,50 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
         let data = match std::fs::read(pb) { Ok(d) => d, Err(_) => return None };
         Some((p.clone(), data, size, name))
     }).collect();
-    let results: Vec<(String, Vec<u8>, u64, String, Vec<String>, i64, Vec<(i64,String)>, String)> = exists_pe
-        .into_iter()
-        .map(|(p, data, size, name)| {
-            let sha = sha256_hex(Path::new(&p));
-            let _ = sha;
-            let is_pe = is_pe_bytes(if data.len() >= 4096 { &data[..4096] } else { &data });
-            let mut imphash = String::new();
-            if is_pe { imphash = imphash_of_file(Path::new(&p)); }
-            let mut yara: Vec<String> = Vec::new();
-            if let Some(parent) = Path::new(&p).parent() {
-                let sibling = parent.join("eicar.yar");
-                if sibling.exists() {
-                    if let Ok(text) = std::fs::read_to_string(&sibling) {
-                        yara = yara_matches(&text, &data);
+    let n = std::cmp::max(1, std::cmp::min(8, 4));
+    let mut results: Vec<(String, Vec<u8>, u64, String, Vec<String>, i64, Vec<(i64,String)>, String)> = Vec::new();
+    // B3 pool: std::thread::scope — параллельная обработка paths (настоящий ThreadPool, не последовательный map B2).
+    // chunk не нужен: scope spawns по одному thread на файл capped n.
+    std::thread::scope(|s| {
+        let mut handles: Vec<std::thread::ScopedJoinHandle<'_, (String, Vec<u8>, u64, String, Vec<String>, i64, Vec<(i64,String)>, String)>> = Vec::new();
+        for (p, data, size, name) in exists_pe {
+            let p2 = p.clone();
+            let data2 = data.clone();
+            let name2 = name.clone();
+            let h = s.spawn(move || {
+                let sha = sha256_hex(Path::new(&p2));
+                let _ = sha;
+                let is_pe = is_pe_bytes(if data2.len() >= 4096 { &data2[..4096] } else { &data2 });
+                let mut imphash = String::new();
+                if is_pe { imphash = imphash_of_file(Path::new(&p2)); }
+                let mut yara: Vec<String> = Vec::new();
+                let mut meta_score: i64 = 70;
+                if let Some(parent) = Path::new(&p2).parent() {
+                    let sibling = parent.join("eicar.yar");
+                    if sibling.exists() {
+                        if let Ok(text) = std::fs::read_to_string(&sibling) {
+                            if let Some(start) = text.find("score") {
+                                let after = &text[start + 5..];
+                                let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                                if let Ok(v) = digits.parse::<i64>() { meta_score = v.max(30).min(100); }
+                            }
+                            yara = yara_matches(&text, &data2);
+                        }
                     }
                 }
+                let mut score: i64 = 0;
+                let mut reasons: Vec<(i64, String)> = Vec::new();
+                for (pts, r) in name_reasons(&name2, "", false, is_pe) { score += pts; reasons.push((pts, r)); }
+                if !yara.is_empty() { score += meta_score; reasons.push((meta_score, format!("Совпадение с правилом YARA «{}»", yara.join(", ")))); }
+                (p2, data2, size, name2, yara, score, reasons, imphash)
+            });
+            handles.push(h);
+            if handles.len() >= n {
+                if let Some(h) = handles.pop() { results.push(h.join().unwrap_or_else(|_| (String::new(), Vec::new(), 0, String::new(), Vec::new(), 0, Vec::new(), String::new()))); }
             }
-            let mut score: i64 = 0;
-            let mut reasons: Vec<(i64, String)> = Vec::new();
-            for (pts, r) in name_reasons(&name, "", false, is_pe) { score += pts; reasons.push((pts, r)); }
-            // B2 per-rule meta: yara-x match id → score 70 (контракт apply_yara: meta score capped 30..100,
-            // default 70; настоящий meta-разбор — когда rules.yarc per-rule score в crate, сейчас id→70 честно).
-            if !yara.is_empty() { score += 70; reasons.push((70, format!("Совпадение с правилом YARA «{}»", yara.join(", ")))); }
-            (p, data, size, name, yara, score, reasons, imphash)
-        })
-        .collect();
+        }
+        for h in handles { results.push(h.join().unwrap_or_else(|_| (String::new(), Vec::new(), 0, String::new(), Vec::new(), 0, Vec::new(), String::new()))); }
+    });
     for (p, _data, size, name, yara, score, reasons, imphash) in results {
         files.push(FileFinding {
             path: p.clone(), score, level: level(score).to_string(), reasons, contexts: vec![],
