@@ -247,6 +247,7 @@ class FileInfo:
         self.signer = ""
         self.motw = False
         self.is_archive = common.is_archive(path)
+        self.infostealer_flag = False
         self.yara = []
         self.vt = None
         self.opentip = None
@@ -528,7 +529,7 @@ class Scanner:
         self.stats = {"files_scanned": 0, "files_errors": 0, "files_cached": 0,
                       "dirs_scanned": 0, "dirs_skipped": 0,
                       "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0,
-                      "archives_scanned": 0, "archives_skipped": 0}
+                      "archives_scanned": 0, "archives_skipped": 0, "infostealer_candidates": 0}
         self.started = datetime.datetime.now()
         self.admin = winmem.is_admin() if IS_WIN else (os.geteuid() == 0)
         self.hashdb = None
@@ -704,7 +705,10 @@ class Scanner:
                 "files_scanned": self.stats.get("files_scanned", 0), "files_errors": self.stats.get("files_errors", 0),
                 "proc_mem_scanned": self.stats.get("proc_mem_scanned", 0), "proc_mem_denied": self.stats.get("proc_mem_denied", 0),
                 "autoruns": len(self.autoruns), "vt_checked": self.stats.get("vt_checked", 0),
-                "opentip_checked": self.stats.get("opentip_checked", 0)}
+                "opentip_checked": self.stats.get("opentip_checked", 0),
+                "infostealer": {"checked": bool(getattr(self.args, "infostealer_scan", False)),
+                                "count": int(self.stats.get("infostealer_candidates", 0)),
+                                "hits": [fi.path for fi in self.files.values() if getattr(fi, "infostealer_flag", False)][:8]}}
 
     def note(self, text):
         if text not in self.notes:
@@ -1230,6 +1234,13 @@ class Scanner:
 
     def scan_files(self):
         items = [fi for fi in self.files.values() if fi.exists]
+        if getattr(self.args, "infostealer_scan", False):
+            hits = [fi for fi in items if common.is_infostealer_marker_file(fi.path) and not fi.infostealer_flag]
+            self.stats["infostealer_candidates"] = len(hits)
+            for fi in hits:
+                fi.infostealer_flag = True
+                fi.add(40, "Инфостилер-маркер: файл браузерных данных вне профиля браузера (снимок по именам, не RestartManager API)")
+            log(f"      инфостилер-маркеров (имена вне профиля браузера): {len(hits)}")
         if getattr(self.args, "archive_skip", False):
             arch = [fi for fi in items if fi.is_archive]
             for fi in arch:
@@ -1639,7 +1650,8 @@ class Scanner:
                        "sha256": f.sha256, "size": f.size, "signature": f.sig_status, "signer": f.signer,
                        "yara": f.yara, "virustotal": f.vt, "opentip": f.opentip, "imphash": getattr(f, "imphash", "") or ""
                         , "motw": bool(getattr(f, "motw", False)),
-                         "archive": bool(getattr(f, "is_archive", False))} for f in files],
+                         "archive": bool(getattr(f, "is_archive", False)),
+                         "infostealer": bool(getattr(f, "infostealer_flag", False))} for f in files],
             "processes": [{"pid": p.pid, "name": p.name, "exe": p.exe, "cmdline": p.cmdline,
                            "parent": p.parent_name, "score": p.score, "reasons": p.reasons,
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
@@ -1927,6 +1939,8 @@ def add_arguments(ap):
                     help="проверять только указанные пути (не добавлять быстрые/полные корни)")
     ap.add_argument("--archive-skip", action="store_true",
                     help="контейнеры не раскрываются (fx-контракт): архивы видны как файлы по байтам контейнера, счётчик в покрытии/архивах; внутренности — когда распаковка")
+    ap.add_argument("--infostealer-scan", action="store_true",
+                    help="снимок инфостилер-маркеров по именам (Login Data/Cookies/Local State/logins.json/key4.db/signons.sqlite/web data вне каталогов профилей браузеров). НЕ RestartManager API (граница слайса, честно); default: не проверяем")
     ap.add_argument("--baseline", nargs="?", const="<data>/baseline.json", default=None, metavar="ФАЙЛ",
                     help="дельта автозагрузки против снимка baseline.json (WARN новые persistence); без пути — <папка данных>/baseline.json. Снимок пишется каждый запуск.")
     ap.add_argument("--engine-bases", choices=["py", "rust"], default="py",

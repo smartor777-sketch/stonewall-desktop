@@ -95,6 +95,29 @@ FIM_PATHS = ["{win}\\System32\\drivers\\etc\\hosts", "{win}\\System32\\sethc.exe
              "{win}\\System32\\osk.exe", "{win}\\System32\\Magnify.exe", "{win}\\System32\\Narrator.exe",
              "{win}\\System32\\amsi.dll", "{win}\\System32\\lsass.exe", "{win}\\System32\\winlogon.exe",
              "{win}\\System32\\drivers\\ndis.sys", "{win}\\System32\\drivers\\beep.sys"]
+INFOSTEALER_FILE_MARKERS = ("login data", "local state", "logins.json", "cookies", "key4.db", "signons.sqlite",
+                            "formhistory.sqlite", "web data", "places.sqlite")
+INFOSTEALER_BROWSER_PROFILE_PATHS = ("user data\\chrome", "user data\\msedge", "opera software\\opera stable",
+                                     "bravesoftware\\brave-browser", "yandex\\yandexbrowser\\user data",
+                                     "mozilla\\firefox\\profiles")
+
+
+def is_infostealer_marker_file(path):
+    """Маркер-файл инфостилера по базовому имени вне каталога профиля браузера (снимок по именам, НЕ RestartManager API).
+
+    True: basename в INFOSTEALER_FILE_MARKERS и путь НЕ под известным каталогом профиля браузера (там эти файлы легитимны).
+    RM-API-сессия не подключается (граница слайса честно: без ханипот-файлов/мониторинга — только статичный снимок имён в выдаче скана).
+    """
+    base = os.path.basename(path or "").lower().replace(" ", "")
+    if not base:
+        return False
+    low = path.lower()
+    for marker in INFOSTEALER_FILE_MARKERS:
+        if base == marker.lower().replace(" ", ""):
+            if any(br in low for br in INFOSTEALER_BROWSER_PROFILE_PATHS):
+                return False
+            return True
+    return False
 
 
 def sha256_file(path):
