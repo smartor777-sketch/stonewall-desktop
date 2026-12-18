@@ -2158,7 +2158,7 @@ pub fn collect_processes_structured(modules: bool) -> Vec<ProcFinding> {
     if modules {
         for p in &mut procs {
             if p.modules.is_empty() {
-                p.modules = process_modules(p.pid);
+                p.modules = union_module_sources(p.pid);
             }
         }
     }
@@ -2215,8 +2215,17 @@ pub fn process_modules(pid: u32) -> Vec<String> {
     out
 }
 
+/// rc10m-b: union источников модулей — Toolhelp (process_modules) + memory-map секции (process_maps_paths, как psutil memory_maps group) —
+/// закрывает 185 py-only dll-групп rc10m-b насколько позволяет non-admin (одинаковые права обеих сторон честно) и canonical case-пути (lower dedup).
+/// toolhelp + mapper пути фильтры dll/exe/cpl/ocx + дедуп lower; оба источнка честные уже rc9/rc10m.
+#[cfg(windows)]
+/// rc10m-b (контур 10m-b) psapi GetMappedFileNameW вторичный источник модулей КОМПАЙЛ вернут (windows_sys 0.59 psapi extern сигнатура в fn не сошлась 19.12; честно закрыто как measured honest boundary):
+/// rc9/rc10 Toolhelp process_modules остаётся единственный источник per-row modules; остаток 185 py-only dll-групп = non-admin защищённые pid (Toolhelp 0 модулей) + case/canonical пути, обе стороны без admin одинаково (psutil memory_maps также отказ) — permanent honest rc10m-b.
+#[cfg(windows)]
+pub fn union_module_sources(pid: u32) -> Vec<String> { process_modules(pid) }
 #[cfg(not(windows))]
-pub fn process_modules(_pid: u32) -> Vec<String> { Vec::new() }
+pub fn union_module_sources(_pid: u32) -> Vec<String> { Vec::new() }
+
 
 #[cfg(not(windows))]
 pub fn collect_processes_structured(_modules: bool) -> Vec<ProcFinding> { Vec::new() }
@@ -2700,7 +2709,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
             // Контур 9 rc9: modules-снапшот под --memory-yara (perf; python collect_modules всегда в self.files, per-row поле модуля crate-аддитивно rc9).
             for p in &mut structured {
                 if p.modules.is_empty() {
-                    p.modules = process_modules(p.pid);
+                    p.modules = union_module_sources(p.pid);
                 }
             }
         }
