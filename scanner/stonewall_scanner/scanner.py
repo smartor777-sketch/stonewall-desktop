@@ -245,6 +245,7 @@ class FileInfo:
         self.hidden = False
         self.sig_status = None
         self.signer = ""
+        self.motw = False
         self.yara = []
         self.vt = None
         self.opentip = None
@@ -460,6 +461,53 @@ class CommandParser:
         return found
 
 
+def motw_of(path):
+    """Mark-of-the-Web: читает ADS `Zone.Identifier` (COM-free, только чтение).
+
+    ZoneId=3/4 или HostUrl/ReferrerUrl → (True, detail); ошибки/нет ADS → (False, "").
+    """
+    try:
+        ads = path + ":Zone.Identifier"
+        if not os.path.isfile(ads):
+            return False, ""
+        txt = open(ads, encoding="utf-8", errors="replace").read()
+    except Exception:
+        return False, ""
+    zone = re.search(r"ZoneId\s*=\s*(\d+)", txt)
+    has_url = bool(re.search(r"HostUrl\s*=|ReferrerUrl\s*=", txt))
+    if (zone and zone.group(1) in ("3", "4")) or has_url:
+        return True, f"Mark-of-the-Web: файл помечен как загруженный из интернета (ZoneId={zone.group(1) if zone else 'n/a'}{', HostUrl/ReferrerUrl' if has_url else ''})"
+    return False, ""
+
+
+def lnk_target_of(path):
+    """COM-free .lnk target: GUID-чек заголовка + strings/utf-16 fallback (не полный ShellLink parse — граница честно).
+
+    Возвращает путь цели ярлыка или "".
+    """
+    try:
+        blob = open(path, "rb").read(4096)
+    except Exception:
+        return ""
+    if len(blob) < 8 or blob[:4] != b"L\x00\x00\x00":
+        return ""
+    if blob[4:20] != b"\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46":
+        return ""
+    best = ""
+    for rx in (rb"[A-Za-z]:\\{1,3}[^\s\"<>|]{2,80}", rb"[A-Za-z]:\\{1,3}[^\x00]{2,80}"):
+        for m in re.finditer(rx, blob):
+            cand = m.group(0).decode("utf-8", "replace").strip()
+            if cand.lower().endswith((".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".wsf")) and " " not in cand and len(cand) > len(best):
+                best = cand
+    if not best:
+        ws = blob.decode("utf-16le", "replace")
+        for m in re.finditer(r"[A-Za-z]:\\{1,3}[^\x00]{2,80}", ws):
+            cand = m.group(0).strip().rstrip("\x00")
+            if cand.lower().endswith((".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".wsf")) and len(cand) > len(best):
+                best = cand
+    return best
+
+
 # ---------------------------------------------------------------------------
 # Основной сканер
 # ---------------------------------------------------------------------------
@@ -652,6 +700,14 @@ class Scanner:
             fi.add(35, "Двойное расширение: программа притворяется документом или картинкой")
         if "\u202e" in fi.name:
             fi.add(50, "В имени файла есть скрытый символ, переворачивающий текст")
+        if not fi.motw and fi.exists:
+            try:
+                is_motw, detail = motw_of(fi.path)
+                if is_motw:
+                    fi.motw = True
+                    fi.add(30, detail)
+            except Exception:
+                pass
 
     # -- 0. базы -------------------------------------------------------------
 
@@ -749,6 +805,18 @@ class Scanner:
         targets = []
         if exe_fi and exe_fi.exists:
             entry["path"] = exe_fi.path
+            if entry["path"].lower().endswith(".lnk"):
+                try:
+                    target = lnk_target_of(entry["path"])
+                    if target:
+                        entry["lnk_target"] = target
+                except Exception:
+                    pass
+            try:
+                m, _ = motw_of(entry["path"])
+                entry["motw"] = bool(m)
+            except Exception:
+                entry["motw"] = False
             if "windows" not in exe_fi.tags or exe_name not in INTERPRETERS:
                 targets.append(exe_fi)
         for a in self.parser.arg_files(rest):
@@ -1525,7 +1593,8 @@ class Scanner:
             "stats": self.stats,
             "files": [{"path": f.path, "score": f.score, "reasons": f.reasons, "contexts": f.contexts,
                        "sha256": f.sha256, "size": f.size, "signature": f.sig_status, "signer": f.signer,
-                       "yara": f.yara, "virustotal": f.vt, "opentip": f.opentip, "imphash": getattr(f, "imphash", "") or ""} for f in files],
+                       "yara": f.yara, "virustotal": f.vt, "opentip": f.opentip, "imphash": getattr(f, "imphash", "") or ""
+                        , "motw": bool(getattr(f, "motw", False))} for f in files],
             "processes": [{"pid": p.pid, "name": p.name, "exe": p.exe, "cmdline": p.cmdline,
                            "parent": p.parent_name, "score": p.score, "reasons": p.reasons,
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
