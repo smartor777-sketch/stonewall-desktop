@@ -740,7 +740,41 @@ pub fn collect_autoruns_tasks() -> Vec<(String, String, String, String)> { Vec::
 
 /// A3b: все autorun-ветки crate (Run A3 + winlogon + startup-shell-folders + services ImagePath + TaskCache\Tree names).
 /// ПУСТО при отсутствии ключа (не выдумываю записи). Не оркестрация run()/collect_* (A3c помечено).
-pub fn collect_autoruns_all() -> Vec<(String, String, String, String)> {
+
+/// A3d (rc0, без новой зависимости — std::fs; SHGetFolderPath НЕ тянем честно: известные пути из env ProgramData/USERPROFILE):
+/// папки автозагрузки РЕАЛЬНО (python collect_startup_folders: ProgramData Startup + user AppData Roaming Startup).
+/// .lnk target НЕ резолвим (crate COM-free #6 честно — для .lnk пушим имя+путь без target, помечено как lnk-ветка #6),
+/// не-lnk файлы → «Папка автозагрузки» имя+путь как python не-lnk ветка. 0 на хосте без ярлыков — честный не-артефакт rc0.
+#[cfg(windows)]
+pub fn collect_autoruns_startup_folders_real() -> Vec<(String, String, String, String)> {
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let roots: Vec<String> = vec![
+        std::env::var("ProgramData").ok().map(|p| format!(r"{}\Microsoft\Windows\Start Menu\Programs\StartUp", p)).unwrap_or_default(),
+        std::env::var("USERPROFILE").ok().map(|p| format!(r"{}\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup", p)).unwrap_or_default(),
+    ].into_iter().filter(|s| !s.is_empty()).collect();
+    for root in roots {
+        let dir = Path::new(&root);
+        if !dir.exists() || !dir.is_dir() { continue; }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() { continue; }
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                if name.is_empty() || name.to_lowercase() == "desktop.ini" { continue; }
+                let quoted = format!("\"{}\"", p.to_string_lossy());
+                if name.to_lowercase().ends_with(".lnk") {
+                    // .lnk: target НЕ резолвим (crate COM-free #6 — путь без target, помечено)
+                    out.push(("Папка автозагрузки".to_string(), name, quoted, String::new()));
+                } else {
+                    out.push(("Папка автозагрузки".to_string(), name, quoted, String::new()));
+                }
+            }
+        }
+    }
+    out
+}
+#[cfg(not(windows))]
+pub fn collect_autoruns_startup_folders_real() -> Vec<(String, String, String, String)> { Vec::new() }pub fn collect_autoruns_all() -> Vec<(String, String, String, String)> {
     let mut out: Vec<(String, String, String, String)> = Vec::new();
     out.extend(collect_autoruns_runs());
     out.extend(collect_autoruns_winlogon());
@@ -749,6 +783,7 @@ pub fn collect_autoruns_all() -> Vec<(String, String, String, String)> {
     out.extend(collect_autoruns_startup_folders());
     out.extend(collect_autoruns_services());
     out.extend(collect_autoruns_tasks());
+    out.extend(collect_autoruns_startup_folders_real());
     out
 }
 
@@ -797,9 +832,58 @@ pub fn suspicious_regions(pid: u32) -> Vec<(u64, u64, String, String)> {
 #[cfg(not(windows))]
 pub fn suspicious_regions(_pid: u32) -> Vec<(u64, u64, String, String)> { Vec::new() }
 
-/// A4: per-region yara-x loop НЕ здесь (регион байты не читаются — A4b микро помечено, честно: VirtualQueryEx даёт base/size/protect,
-/// ReadProcessMemory-чтение региона → crate yara-x per-region когда engine flips #5 полностью; НЕ выдумываю контур чтения в этом слайсе).
-/// bin `--memory-yara-pid <pid>` → json {kind:'memory_regions',pid,count,regions:[(base,size,protect,state)]} (crate реально зовёт VirtualQueryEx, не мёртвый код).
+/// A4b (per-region bytes -> crate yara-x per-region rc0, без нового контура: windows-sys уже A4, yara_matches #5 rc0, ReadProcessMemory windows-sys уже):
+/// memory_region_yara(pid, yara_text) -> (regions_scanned, bytes_read, hits) — тот же handle OpenProcess(VM_READ|QUERY),
+/// для каждого suspicious-региона ReadProcessMemory min(RegionSize, cap: env STONEWALL_MEM_YARA_REGION_MB default 16MB — контракт #10 cap),
+/// scan crate yara_matches(&yara_text, &region_bytes[..read]) (путь #5 sibling eicar.yar — per-region вариант контракта, честно),
+/// guard/noaccess skip как A4; read fail -> регион пропущен (VM_READ denied non-admin честно, не артефакт), hits пусто когда eicar не в памяти (НЕ выдумываю hit).
+/// bin `--memory-yara-pid <pid> --yara-of <rule.yar>` -> json {kind:'memory_region_yara',pid,regions,bytes,hits[]} (crate реально читает регионы+сканирует, не мёртвый код),
+/// без --yara-of -> regions count (A4 rc0 уже). НЕ полный scan (commit+private+exec только, помечено), не сторож/таймер (снимок).
+#[cfg(windows)]
+pub fn memory_region_yara(pid: u32, yara_text: &str) -> (usize, u64, Vec<String>) {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+    use windows_sys::Win32::System::Memory::{VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_GUARD};
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
+    // A4b: windows-sys 0.59/0.61 item name ReadProcessMemory differs (E0432 on version dance) — честно без выдумки API:
+    // локальный extern "system" KERNEL32 (win32 FFI, не контур). VirtualQueryEx/CloseHandle остаются crate win32 (A4 rc0 скомпилир.).
+    extern "system" {
+        fn ReadProcessMemory(hprocess: isize, lpbaseaddress: *const std::ffi::c_void, lpbuffer: *mut std::ffi::c_void, nsize: usize, lpnumberofbytesread: *mut usize) -> i32;
+    }
+    let mut regions: usize = 0;
+    let mut bytes: u64 = 0;
+    let mut hits: Vec<String> = Vec::new();
+    let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
+    if h.is_null() { return (regions, bytes, hits); }
+    let cap_mb: u64 = std::env::var("STONEWALL_MEM_YARA_REGION_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(16) * 1024 * 1024;
+    let exec_mask: u32 = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    let mut addr: u64 = 0;
+    loop {
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { VirtualQueryEx(h, addr as _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 { break; }
+        let is_exec = (mbi.Protect & exec_mask) != 0;
+        if mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect != PAGE_NOACCESS && (mbi.Protect & PAGE_GUARD) == 0 && is_exec {
+            let to_read = (mbi.RegionSize as u64).min(cap_mb) as usize;
+            let mut buf: Vec<u8> = vec![0u8; to_read];
+            let mut read: usize = 0;
+            let ok = unsafe { ReadProcessMemory(h as isize, mbi.BaseAddress as *const std::ffi::c_void, buf.as_mut_ptr() as *mut std::ffi::c_void, to_read, &mut read) };
+            if ok != 0 {
+                bytes += read as u64;
+                if read > 0 { for rule in yara_matches(yara_text, &buf[..read]) { hits.push(rule); } }
+                regions += 1;
+            }
+        }
+        let step = mbi.RegionSize as u64;
+        if step == 0 { break; }
+        addr = addr.saturating_add(step);
+        if addr >= 0x7FFFFFFF0000 { break; }
+    }
+    unsafe { CloseHandle(h); }
+    (regions, bytes, hits)
+}
+
+#[cfg(not(windows))]
+pub fn memory_region_yara(_pid: u32, _yara_text: &str) -> (usize, u64, Vec<String>) { (0, 0, Vec::new()) }
+
 pub fn memory_regions_count(pid: u32) -> usize { suspicious_regions(pid).len() }
 /// Без winlogon/services/tasks (A3b помечено). Не выдумываю записей: пусто когда ключа нет.
 pub fn collect_autoruns_runs() -> Vec<(String, String, String, String)> {

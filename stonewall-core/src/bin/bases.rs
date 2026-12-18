@@ -56,6 +56,19 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"file": _fn, "imphash": stonewall_core::imphash_of_file(Path::new(&v))})).expect("json"));
         return;
     }
+    if let Some(_flag) = std::env::args().skip(1).find(|a| a == "--memory-yara-pid") {
+        // A4b: раньше --yara-of (иначе sibling-ветка вернёт eicar.yar-отчёт и память не сканируется)
+        let pid = std::env::args().skip(2).find_map(|a| a.parse::<u32>().ok()).unwrap_or(0);
+        if let Some(rule_path) = yara_of.clone() {
+            let rule_text = std::fs::read_to_string(&rule_path).unwrap_or_default();
+            let (regions, bytes, hits) = stonewall_core::memory_region_yara(pid, &rule_text);
+            println!("{}", serde_json::to_string(&serde_json::json!({"kind":"memory_region_yara","pid":pid,"regions":regions,"bytes":bytes,"hits":hits})).expect("memory-yara json"));
+        } else {
+            let regions = stonewall_core::suspicious_regions(pid);
+            println!("{}", serde_json::to_string(&serde_json::json!({"kind":"memory_regions","pid":pid,"count":regions.len(),"regions":regions})).expect("memory-regions json"));
+        }
+        return;
+    }
     if let Some(p) = yara_of {
         let custom_dir = yara_custom_dir.as_deref().map(PathBuf::from).or_else(|| std::env::var("STONEWALL_RULES_CUSTOM_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from));
         let use_custom = custom_dir.as_ref().map(|d| !stonewall_core::custom_rule_files(d).is_empty()).unwrap_or(false);
@@ -97,10 +110,17 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"kind":"autoruns_all","count":rows.len(),"rows":rows})).expect("autoruns-all json"));
         return;
     }
-    if let Some(pid_str) = std::env::args().skip(1).find(|a| a == "--memory-yara-pid") {
+    if let Some(_flag) = std::env::args().skip(1).find(|a| a == "--memory-yara-pid") {
         let pid = std::env::args().skip(2).find_map(|a| a.parse::<u32>().ok()).unwrap_or(0);
-        let regions = stonewall_core::suspicious_regions(pid);
-        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"memory_regions","pid":pid,"count":regions.len(),"regions":regions})).expect("memory-regions json"));
+        if let Some(rule_path) = yara_of {
+            // A4b: per-region ReadProcessMemory + crate yara-x (memory_region_yara rc0), rule текст из sibling eicar.yar (путь #5 контракт)
+            let rule_text = std::fs::read_to_string(&rule_path).unwrap_or_default();
+            let (regions, bytes, hits) = stonewall_core::memory_region_yara(pid, &rule_text);
+            println!("{}", serde_json::to_string(&serde_json::json!({"kind":"memory_region_yara","pid":pid,"regions":regions,"bytes":bytes,"hits":hits})).expect("memory-yara json"));
+        } else {
+            let regions = stonewall_core::suspicious_regions(pid);
+            println!("{}", serde_json::to_string(&serde_json::json!({"kind":"memory_regions","pid":pid,"count":regions.len(),"regions":regions})).expect("memory-regions json"));
+        }
         return;
     }
     if let Some(root) = collect_root {
