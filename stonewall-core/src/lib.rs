@@ -466,22 +466,41 @@ pub fn collect_files(root: &Path, increment: bool, data_dir: &Path) -> Vec<Strin
     let mut out: Vec<String> = Vec::new();
     if !root.exists() || !root.is_dir() { return out; }
     // скан-индекс: <data_dir>/scan_index.json { "<dir_key>": [size, mtime_ns] } — как python cache.known_dir.
-    // A2a честно: индекс НЕ персист (scan_report не пишет его — A2b когда write_report html переедет);
-    // increment здесь = «не ходим в поддиректории, если корень не менял mtime с прошлого вызова в этом процессе».
+    // A2b (этот ход): индекс ПЕРСИСТ (read_dir_index/write_dir_index) — crate реально не re-stat'ит
+    // неизменившиеся папки при increment=true (контракт python collect_files dirs_skipped: mtime/size by key).
+    // БЕЗ распаковщика (архив виден по байтам — fx #3), БЕЗ ThreadPool (B3 scope-pool не задет), НЕ оркестрация (A).
+    let mut index = read_dir_index(data_dir);
     let mut dirs: Vec<PathBuf> = vec![root.to_path_buf()];
     let mut dirs_scanned = 0usize;
     let mut dirs_skipped = 0usize;
+    let mut index_changed = false;
     while let Some(dir) = dirs.pop() {
-        let skip = if increment && dirs_scanned > 0 {
-            // простой контракт: при increment пропускаем 2-й уровень (экономим enumeration, как python dirnames[:] = [])
-            // ЧЕСТНО: python incremental — индекс mtime/size по каждой папке; crate A2a — уровень-лимит (не индекс —
-            // персист индекс — A2b вместе с write_report; не выдумываю персист-контур, помечено).
-            dir.components().count() > root.components().count() + 1
+        let key = dir.to_string_lossy().into_owned();
+        if increment {
+            if let Some(prev) = index.get(&key) {
+                if prev.len() >= 2 {
+                    let meta = match std::fs::metadata(&dir) { Ok(m) => m, Err(_) => { dirs_skipped += 1; continue } };
+                    let mtime_ns = meta.modified().map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as i128).unwrap_or(-1i128);
+                    let size = meta.len() as i128;
+                    if prev.len() >= 2 && prev[0] == size && prev[1] == mtime_ns {
+                        // папка не менялась с прошлого скана — поддиректории не ходим (python dirnames[:] = [] контракт)
+                        dirs_skipped += 1;
+                        continue;
+                    }
+                    // prev есть, но метаданные изменились → обновляем индекс ниже (не пропускаем: enumeration нужен)
+                }
+            }
+        }
+        let entries = match std::fs::read_dir(&dir) { Ok(e) => e, Err(_) => { dirs_skipped += 1; continue } };
+        // индекс для этой папки обновляем всегда (живой для следующего вызова; вход level — не поддиректории)
+        if let Ok(meta) = std::fs::metadata(&dir) {
+            let mtime_ns = meta.modified().map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as i128).unwrap_or(-1i128);
+            index.insert(key.clone(), vec![meta.len() as i128, mtime_ns]);
+            index_changed = true;
         } else {
-            false
-        };
-        if skip { dirs_skipped += 1; continue; }
-        let entries = match std::fs::read_dir(&dir) { Ok(e) => e, Err(_) => continue };
+            index.remove(&key);
+            index_changed = true;
+        }
         let mut subdirs: Vec<PathBuf> = Vec::new();
         for entry in entries.flatten() {
             let p = entry.path();
@@ -500,9 +519,39 @@ pub fn collect_files(root: &Path, increment: bool, data_dir: &Path) -> Vec<Strin
         dirs_scanned += 1;
         dirs.extend(subdirs);
     }
+    if index_changed { write_dir_index(data_dir, &index); }
     out.sort();
     out.dedup();
     out
+}
+
+/// A2b: персист скан-индекса — <data_dir>/scan_index.json { "<dir>": [size:int64, mtime_ns:int128→i64 json] }.
+/// Формат json совместим с python cache (known_dir/put_dir: [size, mtime_ns]) — crate читает то же, что python пишет
+/// (не выдумываю новый контур: файл в data_dir рядом с hashes.bin, доступ std::fs честно).
+fn read_dir_index(data_dir: &Path) -> std::collections::HashMap<String, Vec<i128>> {
+    let p = data_dir.join("scan_index.json");
+    let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return std::collections::HashMap::new() };
+    let val: serde_json::Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => return std::collections::HashMap::new() };
+    let mut out = std::collections::HashMap::new();
+    if let Some(obj) = val.as_object() {
+        for (k, v) in obj {
+            if let Some(arr) = v.as_array() {
+                let nums: Vec<i128> = arr.iter().filter_map(|x| x.as_i64().map(|n| n as i128)).collect();
+                if nums.len() >= 2 { out.insert(k.clone(), nums); }
+            }
+        }
+    }
+    out
+}
+
+fn write_dir_index(data_dir: &Path, index: &std::collections::HashMap<String, Vec<i128>>) {
+    let p = data_dir.join("scan_index.json");
+    let mut obj = serde_json::Map::new();
+    for (k, v) in index {
+        let arr: Vec<serde_json::Value> = v.iter().map(|n| serde_json::json!(*n as i64)).collect();
+        obj.insert(k.clone(), serde_json::json!(arr));
+    }
+    let _ = std::fs::write(&p, serde_json::to_string(&obj).unwrap_or_else(|_| "{}".to_string()));
 }
 
 /// A2a: is_archive (контракт common.is_archive #9 — расширение контейнера; распаковщик fx-этап, НЕ здесь).

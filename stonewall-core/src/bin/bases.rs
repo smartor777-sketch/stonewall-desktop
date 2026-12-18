@@ -43,6 +43,7 @@ fn main() {
         .or_else(|| std::env::var("STONEWALL_RULES_CUSTOM_DIR").ok())
         .filter(|s| !s.is_empty());
     let dir = data_dir(data_arg.as_deref());
+    let index_dir = data_arg.as_deref().map(PathBuf::from).unwrap_or_else(|| dir.clone());
     if let Some(v) = imphash_dump {
         let found = stonewall_core::imphash_of_file(Path::new(&v));
         let names = stonewall_core::imphash_impstrs_of(Path::new(&v));
@@ -85,8 +86,8 @@ fn main() {
         return;
     }
     if let Some(root) = collect_root {
-        let paths = stonewall_core::collect_files(Path::new(&root), increment, &dir);
-        println!("{}", serde_json::to_string(&serde_json::json!({"collect_root": root, "count": paths.len(), "paths": paths})).expect("collect-files json"));
+        let paths = stonewall_core::collect_files(Path::new(&root), increment, &index_dir);
+        println!("{}", serde_json::to_string(&serde_json::json!({"collect_root": root, "count": paths.len(), "paths": paths, "index": index_dir.to_string_lossy().into_owned()})).expect("collect-files json"));
         return;
     }
     if json_mode {
