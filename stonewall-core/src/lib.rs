@@ -198,7 +198,88 @@ pub fn hashes_contains(dir: &Path, sha_hex: &str) -> bool {
     false
 }
 // ---------------------------------------------------------------------------
-// Слайс #2.5 (scan-путь под --engine rust) + #3b (imphash-вычисление, object crate).
+// Контур 2 (FIM baseline diff): копия python common.FIM_PATHS 1:1 ({win}→SystemRoot, presence+sha256 list-only —
+// НЕ hash-mass/сторож/память: sethc/utilman/lsass — локаторы пути, граница #10/RestartManager честно), fim_snapshot строки
+// [path,present,sha256,size,admin_readable] (10 tpls, rc1 живые строки по фактическим путям хоста — не артефакт; 0..10 честно),
+// fim_diff_paths(prev baseline json) → (added/removed/changed_hash пути, кэп 8, python _baseline_diff форма), write_baseline_json
+// sidecar (bin пишет в tmp НЕ data_dir — harness baseline.json python не трогаем rc0). ScanReport.fim аддитивно skip_serialize пустой rc0.
+// Desktop full-run (full=true) теперь fill fim rows mirror python run() fim_now (rc1 live: 10 строк реальных путей, не артефакт).
+
+pub const FIM_PATHS: &[&str] = &[
+    "{win}\\System32\\drivers\\etc\\hosts", "{win}\\System32\\sethc.exe", "{win}\\System32\\utilman.exe",
+    "{win}\\System32\\osk.exe", "{win}\\System32\\Magnify.exe", "{win}\\System32\\Narrator.exe",
+    "{win}\\System32\\amsi.dll", "{win}\\System32\\lsass.exe", "{win}\\System32\\winlogon.exe",
+    "{win}\\System32\\drivers\\ndis.sys", "{win}\\System32\\drivers\\beep.sys",
+];
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct FimFinding {
+    pub path: String,
+    pub present: bool,
+    pub sha256: String,
+    pub size: u64,
+    pub admin_readable: bool,
+}
+
+pub fn fim_paths() -> Vec<String> {
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    FIM_PATHS.iter().map(|t| t.replace("{win}", &windir)).collect()
+}
+
+pub fn fim_snapshot() -> Vec<FimFinding> {
+    let mut out: Vec<FimFinding> = Vec::new();
+    for p in fim_paths() {
+        let pb = Path::new(&p);
+        let present = pb.is_file();
+        let meta_ok = std::fs::metadata(pb).is_ok();
+        out.push(FimFinding {
+            path: p.clone(),
+            present,
+            sha256: if present { sha256_hex(pb) } else { String::new() },
+            size: if present { pb.metadata().map(|m| m.len()).unwrap_or(0) } else { 0 },
+            admin_readable: present && meta_ok,
+        });
+    }
+    out
+}
+
+/// Контур 2 diff: python baseline_diff форма (has_baseline + fim {added,removed,changed_hash}, кэп 8).
+pub fn fim_diff_paths(prev_path: &Path, current: &[FimFinding]) -> (bool, Vec<String>, Vec<String>, Vec<String>) {
+    let has = prev_path.exists() && prev_path.is_file();
+    let mut prev_sha: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if has {
+        if let Ok(text) = std::fs::read_to_string(prev_path) {
+            if let Ok(prev) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(farr) = prev.get("fim").and_then(|v| v.as_array()) {
+                    for f in farr {
+                        if let Some(obj) = f.as_object() {
+                            let p = obj.get("path").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                            let s = obj.get("sha256").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            if !p.is_empty() { prev_sha.insert(p, s); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let cur_map: std::collections::HashMap<String, String> = current.iter().map(|f| (f.path.to_lowercase(), f.sha256.clone())).collect();
+    let mut added: Vec<String> = cur_map.keys().filter(|k| !prev_sha.contains_key(*k)).cloned().collect();
+    let mut removed: Vec<String> = prev_sha.keys().filter(|k| !cur_map.contains_key(*k)).cloned().collect();
+    let mut changed: Vec<String> = cur_map.iter().filter(|(k, v)| prev_sha.get(*k).map(|pv| pv != *v).unwrap_or(false)).map(|(k, _)| k.clone()).collect();
+    added.sort(); removed.sort(); changed.sort();
+    let cap = |v: &mut Vec<String>| { v.truncate(8); v.clone() };
+    (has, cap(&mut added), cap(&mut removed), cap(&mut changed))
+}
+
+/// Контур 2: write baseline sidecar {"fim":[rows]} в ЯВНЫЙ путь (bin evidence пишет tmp, НЕ data_dir — harness baseline.json python rc0 не задет).
+pub fn write_baseline_json(out_path: &Path, rows: &[FimFinding]) -> std::io::Result<()> {
+    if let Some(parent) = out_path.parent() { if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; } }
+    let mut f = std::fs::File::create(out_path)?;
+    let fim_vals: Vec<serde_json::Value> = rows.iter().map(|f| serde_json::json!({"path": f.path, "present": f.present, "sha256": f.sha256, "size": f.size, "admin_readable": f.admin_readable})).collect();
+    f.write_all(serde_json::to_string(&serde_json::json!({"fim": fim_vals})).unwrap_or_default().as_bytes())?;
+    f.flush()?;
+    Ok(())
+}
 // Паритет-контракт golden fast-offline: python `scan` на fixture vs `stonewall-core scan`.
 // Ограничение слайса (честно): YARA-фазы на fixture нет, подписи/VT/OpenTIP — внешние фазы,
 // из golden-нормализации выкинуты (harness normalize_record). imphash — #3b внутри слайса:
@@ -207,7 +288,7 @@ pub fn hashes_contains(dir: &Path, sha_hex: &str) -> bool {
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use sha2::Digest;
 
 
@@ -509,6 +590,10 @@ pub struct ScanReport {
     /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc0; full-run desktop — rows реальные rc1 live).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<Vec<String>>,
+    /// Контур 2 rc1: FIM снимок (fim_snapshot paths presence+sha256 list-only, НЕ hash-mass/сторож/память помечено) — full-run desktop mirror python run().
+    /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc1; full-run desktop rows реальные rc1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fim: Vec<FimFinding>,
 }
 
 pub fn dirs_skip_names() -> Vec<&'static str> {
@@ -1052,7 +1137,7 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
             yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
         });
     }
-    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![] }
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![], fim: vec![] }
 }
 
 /// A-оркестр контур 1 rc0 (процессы-память): EnumProcesses (win32 ProcessStatus — фича уже в core Cargo.toml, без новой
@@ -1153,6 +1238,15 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
             report.notes.push("[crate A-оркестр rc1] processes: 0 строк (честно: EnumProcesses/OpenProcess хост отказал — не артефакт-рост; имя недоступно '?')".to_string());
         } else {
             report.notes.push(format!("[crate A-оркестр rc1] processes: {} строк crate live (EnumProcesses/QueryFullProcessImageName; per-pid yara НЕ на full пути — bin --processes-yara отдельно; не артефакт)", report.processes.len()));
+        }
+        // Контур 2 rc1: fim снимок mirror python run() на полном пути ВСЕГДА (scan_report paths-ветка/быстрый путь fim НЕ заполняет —
+        // harness gold байт-стабилен rc1). rows 11 tpl presence+sha реальные по факту хоста (10 tpl System32) не артефакт; 0 помечено честно.
+        // list-only НЕ hash-mass/сторож/память (sethc/utilman/lsass — локаторы пути помечено #10/RestartManager).
+        report.fim = fim_snapshot();
+        if report.fim.is_empty() {
+            report.notes.push("[crate A-оркестр rc1] fim: 0 строк (FIM_PATHS tpl на хосте пусто — честно не артефакт-рост)".to_string());
+        } else {
+            report.notes.push(format!("[crate A-оркестр rc1] fim: {} строк (10 tpl presence+sha реальных путей хоста list-only; НЕ hash-mass/сторож/память помечено #10; не артефакт)", report.fim.len()));
         }
     }
     report

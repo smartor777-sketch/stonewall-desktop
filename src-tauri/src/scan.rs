@@ -52,6 +52,9 @@ pub struct ScanOptions {
     /// A-оркестр контур 1 (future UI-флаг default off; desktop full-run компонует процессы через full=true уже rc1 — поле для явного флага UI позже).
     #[serde(default)]
     pub processes_all: bool,
+    /// Контур 2 rc1 FIM (future UI-флаг default off; desktop full-run fill fim через full=true уже rc1 — поле явного флага позже).
+    #[serde(default)]
+    pub fim_all: bool,
 }
 
 #[derive(Clone, Serialize)]

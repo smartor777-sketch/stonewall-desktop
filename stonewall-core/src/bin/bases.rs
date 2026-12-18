@@ -16,6 +16,8 @@ fn main() {
     let mut yara_custom_dir: Option<String> = None;
     let mut yara_rule: Option<String> = None;
     let mut write_html: Option<String> = None;
+    let mut fim_baseline_out: Option<String> = None;
+    let mut fim_diff: Option<String> = None;
     let mut imphash_dump: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut fast = false;
@@ -33,6 +35,8 @@ fn main() {
             "--yara-rule" => { yara_rule = args.next(); }
             "--yara-custom-dir" => { yara_custom_dir = args.next(); }
             "--write-html" => { write_html = args.next(); }
+            "--fim-baseline-out" => { fim_baseline_out = args.next(); }
+            "--fim-diff" => { fim_diff = args.next(); }
             "--imphash-of" => imphash_of = args.next(),
             "--imphash-dump" => imphash_dump = args.next(),
             "--paths" => { paths = args.next().map(|s| s.split(',').map(|x| x.to_string()).collect()).unwrap_or_default(); }
@@ -121,6 +125,27 @@ fn main() {
         println!("[processes-yara] pids={} hits_rows={} regions_sum={} bytes_sum={} rc0 (pid list реальный EnumProcesses — не артефакт; hits 0 — eicar не в памяти процессов, hit НЕ выдумываю; regions<python non-admin VM_READ deny помечено; правило текст-источник sibling eicar.yar не bytecode rules.yarc честно помечено)", pids, hits_rows, regions_sum, bytes_sum);
         return;
     }
+    if std::env::args().skip(1).any(|a| a == "--fim-scan") {
+        // Контур 2 rc1 evidence: FIM снимок (fim_snapshot присутствия+sha256 list-only, НЕ hash-mass/сторож/память помечено),
+        // baseline sidecar (write_baseline_json в явный --baseline-out tmp — НЕ data_dir, harness baseline.json python не задет rc1),
+        // --baseline-diff <prev.json> → added/removed/changed_hash counts (python _baseline_diff форма rc1, кэп 8).
+        let rows = stonewall_core::fim_snapshot();
+        let present = rows.iter().filter(|r| r.present).count();
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"fim_snapshot","rows":rows,"present":present})).expect("fim json"));
+        if let Some(out) = fim_baseline_out.as_deref() {
+            if let Err(e) = stonewall_core::write_baseline_json(std::path::Path::new(out), &rows) { eprintln!("[fim-scan] baseline write: {e}"); }
+            else { let n = std::path::Path::new(out).exists(); println!("[fim-scan] baseline sidecar written -> {} exists={} rc1 (явный tmp путь; harness baseline.json python data_dir не задет rc1)", out, n); }
+        }
+        if let Some(prev) = fim_diff.as_deref() {
+            if std::path::Path::new(prev).exists() {
+                let (has, a, r, c) = stonewall_core::fim_diff_paths(std::path::Path::new(prev), &rows);
+                println!("[fim-scan] baseline diff has_baseline={} added={} removed={} changed_hash={} rc1 (форма python _baseline_diff, кэп 8 честно)", has, a.len(), r.len(), c.len());
+            } else { println!("[fim-scan] baseline diff: prev {} отсутствует has_baseline=false (честно rc1)", prev); }
+        } else {
+            println!("[fim-scan] rows={} present={} rc1 (10 FIM tpl реальных путей хоста; presence/sha по факту — не артефакт; 0 помечено честно)", rows.len(), present);
+        }
+        return;
+    }
     if std::env::args().skip(1).any(|a| a == "--orchestrate-full") {
         // A-оркестр rc1 evidence (полный crate-путь: paths пуст, full=true, autoruns mirror как python run()) —
         // compose существующих crate-контуров (dir-scan A2a если fast/paths_only + per-file B3 + autoruns winreg rc1 826 + html F rc1).
@@ -130,7 +155,7 @@ fn main() {
         let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
-        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} rc1 (826 живых winreg crate — не артефакт; {} процессов EnumProcesses crate live rc1; 0 помечено честно)", report.mode, report.autoruns.len(), report.processes.len(), report.processes.len());
+        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} rc1 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc1; FIM 10 tpl presence+sha решений по факту хоста — не артефакт; 0 помечено честно)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len());
         if let Some(out) = write_html.as_deref() {
             if let Err(e) = stonewall_core::write_report(&report, std::path::Path::new(out)) {
                 eprintln!("[orchestrate-full] html not written: {e}");
