@@ -246,6 +246,7 @@ class FileInfo:
         self.sig_status = None
         self.signer = ""
         self.motw = False
+        self.is_archive = common.is_archive(path)
         self.yara = []
         self.vt = None
         self.opentip = None
@@ -525,7 +526,8 @@ class Scanner:
         self.baseline_diff = {"has_baseline": False, "added": [], "removed": []}
         self.stats = {"files_scanned": 0, "files_errors": 0, "files_cached": 0,
                       "dirs_scanned": 0, "dirs_skipped": 0,
-                      "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0}
+                      "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0,
+                      "archives_scanned": 0, "archives_skipped": 0}
         self.started = datetime.datetime.now()
         self.admin = winmem.is_admin() if IS_WIN else (os.geteuid() == 0)
         self.hashdb = None
@@ -643,6 +645,14 @@ class Scanner:
         if getattr(self.args, "memory_only", False):
             ar_status, ar_detail = "не смотрели", "автозагрузка не собиралась (--memory-only)"
 
+        arch_paths = [fi.path for fi in self.files.values() if getattr(fi, "is_archive", False)]
+        if getattr(self.args, "archive_skip", False):
+            arch_status, arch_detail = "не смотрели", f"контейнеры не раскрываются (fx-контракт, --archive-skip): {len(arch_paths)} архивов проверены по байтам контейнера; внутренности — когда распаковка (.docx/.jar)"
+        elif arch_paths:
+            arch_status, arch_detail = "частично", f"архив-контейнеров {len(arch_paths)} видны как файл (хеш/YARA по байтам контейнера); не вскрываются (fx-этап, лимиты в common.ARCHIVE_LIMITS) — внутренности .docx/.jar позже"
+        else:
+            arch_status, arch_detail = "частично", "архивов в выдаче нет (контракт fx-этап: контейнеры не раскрываются, лимиты common.ARCHIVE_LIMITS готовы для распаковщика)"
+
         online_status, online_detail = "частично", f"VT проверено {self.stats.get('vt_checked', 0)} (top-N, не весь набор), OpenTIP {self.stats.get('opentip_checked', 0)}"
         if getattr(self.args, "offline", False) or (getattr(self.args, "no_vt", False) and getattr(self.args, "no_opentip", False)):
             online_status, online_detail = "не смотрели", "офлайн-режим: сетевые проверки выключены"
@@ -657,8 +667,8 @@ class Scanner:
 
         severity = {"полностью": 0, "частично": 1, "не смотрели": 2}
         blocks = {"файлы": block(files_status, files_detail), "память процессов": block(mem_status, mem_detail),
-                  "автозагрузка": block(ar_status, ar_detail), "VT/OpenTIP онлайн": block(online_status, online_detail),
-                  "права": block(rights_status, rights_detail)}
+                  "автозагрузка": block(ar_status, ar_detail), "архивы": block(arch_status, arch_detail),
+                  "VT/OpenTIP онлайн": block(online_status, online_detail), "права": block(rights_status, rights_detail)}
         cap_sev = 1 if (getattr(self.args, "no_memory", False) or getattr(self.args, "offline", False)) else 2
         overall = max((severity.get(b["status"], 1) for b in blocks.values()), default=0)
         overall = min(overall, cap_sev)
@@ -1047,7 +1057,7 @@ class Scanner:
 
     def want_file(self, path, name):
         ext = os.path.splitext(name)[1].lower()
-        if ext in PE_EXT:
+        if ext in PE_EXT or ext in common.ARCHIVE_EXTS:
             return True
         tags = self.places.tags(path)
         if ext in SCRIPT_EXT:
@@ -1193,6 +1203,12 @@ class Scanner:
 
     def scan_files(self):
         items = [fi for fi in self.files.values() if fi.exists]
+        if getattr(self.args, "archive_skip", False):
+            arch = [fi for fi in items if fi.is_archive]
+            for fi in arch:
+                fi.context("Контейнер не раскрывается (fx-контракт): проверка по байтам контейнера, внутренности — когда распаковка .docx/.jar")
+            self.stats["archives_scanned"] = len(arch)
+            log(f"      архивов-контейнеров (по байтам, не вскрываем): {len(arch)}")
         log(f"[4/7] Проверяю {len(items)} файлов по базам…")
         done = 0
         t0 = time.time()
@@ -1594,7 +1610,8 @@ class Scanner:
             "files": [{"path": f.path, "score": f.score, "reasons": f.reasons, "contexts": f.contexts,
                        "sha256": f.sha256, "size": f.size, "signature": f.sig_status, "signer": f.signer,
                        "yara": f.yara, "virustotal": f.vt, "opentip": f.opentip, "imphash": getattr(f, "imphash", "") or ""
-                        , "motw": bool(getattr(f, "motw", False))} for f in files],
+                        , "motw": bool(getattr(f, "motw", False)),
+                         "archive": bool(getattr(f, "is_archive", False))} for f in files],
             "processes": [{"pid": p.pid, "name": p.name, "exe": p.exe, "cmdline": p.cmdline,
                            "parent": p.parent_name, "score": p.score, "reasons": p.reasons,
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
@@ -1602,6 +1619,9 @@ class Scanner:
             "baseline_diff": self.baseline_diff,
             "coverage": self.coverage_view(),
             "groups": self.group_view(),
+            "archives": {"count": len([fi for fi in self.files.values() if getattr(fi, "is_archive", False)]),
+                         "limits": common.ARCHIVE_LIMITS,
+                         "skipped": int(self.stats.get("archives_skipped", 0))}
         }
 
 
@@ -1877,6 +1897,8 @@ def add_arguments(ap):
                     help="проверить только память процессов — самый быстрый режим (без файлов и автозагрузки)")
     ap.add_argument("--paths-only", action="store_true",
                     help="проверять только указанные пути (не добавлять быстрые/полные корни)")
+    ap.add_argument("--archive-skip", action="store_true",
+                    help="контейнеры не раскрываются (fx-контракт): архивы видны как файлы по байтам контейнера, счётчик в покрытии/архивах; внутренности — когда распаковка")
     ap.add_argument("--baseline", nargs="?", const="<data>/baseline.json", default=None, metavar="ФАЙЛ",
                     help="дельта автозагрузки против снимка baseline.json (WARN новые persistence); без пути — <папка данных>/baseline.json. Снимок пишется каждый запуск.")
     ap.add_argument("--engine-bases", choices=["py", "rust"], default="py",

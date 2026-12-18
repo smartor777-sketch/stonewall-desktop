@@ -81,6 +81,41 @@ _RULES_XOR_SEED = b"stonewall-rule-db-v1"
 LOCAL_RULES_DIR = os.path.join(DATA_DIR, "local_rules")
 HASHES_FILE = os.path.join(DB_DIR, "hashes.bin")
 COMPILED_RULES = os.path.join(DB_DIR, "rules.yarc")
+RULES_CUSTOM_DIR = os.path.join(DB_DIR, "rules_custom")
+
+ARCHIVE_EXTS = (".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".cab", ".iso", ".wim", ".swm",
+                ".jar", ".war", ".ear", ".apk", ".aab", ".zipx", ".lz", ".lz4", ".lzh", ".ace", ".arj", ".deb", ".rpm",
+                ".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm", ".odt", ".ods", ".odp", ".odg", ".epub", ".cbz", ".cbr", ".ipsw", ".dmg", ".squashfs", ".img")
+ARCHIVE_DEPTH_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_DEPTH", "2"))
+ARCHIVE_COUNT_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_COUNT", "200"))
+ARCHIVE_BYTES_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_BYTES", str(128 * 1024 * 1024)))
+ARCHIVE_LIMITS = {"depth": ARCHIVE_DEPTH_LIMIT, "count": ARCHIVE_COUNT_LIMIT, "bytes": ARCHIVE_BYTES_LIMIT}
+
+
+def archive_info(path):
+    """Архив-контейнер ли это (по расширению) — без вскрытия (контракт fx-этап)."""
+    base = os.path.basename(path or "").lower()
+    ext = os.path.splitext(base)[1].lower()
+    is_archive = ext in ARCHIVE_EXTS
+    return {"is_archive": is_archive, "ext": ext, "depth_limit": ARCHIVE_DEPTH_LIMIT,
+            "count_limit": ARCHIVE_COUNT_LIMIT, "bytes_limit": ARCHIVE_BYTES_LIMIT}
+
+
+def admit_archive(path, depth, opened_count, total_bytes):
+    """Лимиты распаковки (применяются, когда появится распаковщик; сейчас — контракт видимости+skip).
+
+    depth — текущая глубина вложенности контейнеров; opened_count — сколько контейнеров вскрыто за прогон;
+    total_bytes — суммарно распаковано байт. False → дропнуть глубже (skip, не silent-clean: счётчик в отчёте).
+    """
+    try:
+        return (depth <= ARCHIVE_DEPTH_LIMIT and opened_count <= ARCHIVE_COUNT_LIMIT
+                and total_bytes <= ARCHIVE_BYTES_LIMIT) if archive_info(path)["is_archive"] else True
+    except Exception:
+        return True
+
+
+def is_archive(path):
+    return archive_info(path)["is_archive"]
 DB_INFO_FILE = os.path.join(DB_DIR, "info.json")
 QUARANTINE_DIR = os.path.join(DATA_DIR, "quarantine")
 REPORTS_DIR = os.path.join(DATA_DIR, "reports")
