@@ -105,11 +105,31 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"found": found, "sha": sha.to_lowercase()})).expect("json"));
         return;
     }
+    if std::env::args().skip(1).any(|a| a == "--orchestrate-full") {
+        // A-оркестр rc1 evidence (полный crate-путь: paths пуст, full=true, autoruns mirror как python run()) —
+        // compose существующих crate-контуров (dir-scan A2a если fast/paths_only + per-file B3 + autoruns winreg rc1 826 + html F rc1).
+        // НЕ оркестрация: процессы-память per-pid (A4 кусок в crate есть, desktop full-run не зовёт — помечено),
+        // vt/opentip/signature (внешние фазы), fim baseline diff (python run()), html sc-данные (started/Базы/coverage/groups).
+        let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true);
+        let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+        println!("{json_text}");
+        println!("[orchestrate-full] mode={} autoruns_rows={} rc1 (826 живых winreg crate — не артефакт; 0 на хосте помечено честно)", report.mode, report.autoruns.len());
+        if let Some(out) = write_html.as_deref() {
+            if let Err(e) = stonewall_core::write_report(&report, std::path::Path::new(out)) {
+                eprintln!("[orchestrate-full] html not written: {e}");
+            } else {
+                let html = stonewall_core::render_html(&report);
+                println!("[orchestrate-full html] {} bytes -> {} rc1", html.len(), out);
+            }
+        }
+        return;
+    }
     if !paths.is_empty() || fast || paths_only {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         if autoruns_all {

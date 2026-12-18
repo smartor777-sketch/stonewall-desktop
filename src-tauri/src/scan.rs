@@ -180,16 +180,14 @@ fn scan_blocking(
         // Fallback python ЖИВ: engine_bases=py ИЛИ (paths пуст И НЕ fast И НЕ paths_only) → spawn -m stonewall_scanner
         // (оркестрация run()/collect_* остаётся python до A3 — честно помечено; НЕ выдумываю полный переезд тут).
         let c_paths: Vec<String> = options.paths.iter().map(|s| s.to_string()).collect();
-        if !c_paths.is_empty() || options.fast || options.paths_only {
-        // A-оркестр rc0: autoruns_all (desktop flag, default off — harness/UI без флага байт-стабильно) →
-        // orchеstrate_scan компонуёт per-file scan_report + crate winreg-контур автозагрузки (826 живых, не артефакт)
-        // в тот же report (аддитивный autoruns, пустой не сериализуется rc0). html рядом с json = F rc0 провод.
-        let report = if options.autoruns_all {
-            stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, true)
-        } else {
-            stonewall_core::scan_report(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental)
-        };
-        let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+        // A-оркестр rc1: desktop full-run (кнопка «Проверить всё» full=true, engine rust по умолчанию) → crate orchestrate_scan
+        // (paths пуст, не fast — раньше python fallback run(); теперь compose crate-контуров: per-file B3 + autoruns winreg mirror
+        // rc1 826 живых + html рядом F rc1; НЕ оркестрация процессов-памяти/vt/fim/html-sc — помечено A-оркестр будущее).
+        // Без full/fast/paths/flags → python fallback ЖИВ (run() python остаётся честной оркестрацией до большого слайса).
+        if !c_paths.is_empty() || options.fast || options.paths_only || options.full {
+            let autoruns_all = options.autoruns_all || options.full;
+            let report = stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, autoruns_all, options.full);
+            let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
             let reports_dir = data_dir.join("reports");
             let _ = std::fs::create_dir_all(&reports_dir);
             let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
