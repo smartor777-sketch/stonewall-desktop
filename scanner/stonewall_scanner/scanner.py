@@ -535,6 +535,58 @@ class Scanner:
             except Exception:
                 pass
 
+    def coverage_view(self):
+        def block(status, detail):
+            return {"status": status, "detail": detail}
+
+        files_status, files_detail = "полностью", f"проверено файлов {self.stats.get('files_scanned', 0)}, ошибок {self.stats.get('files_errors', 0)}"
+        if self.stats.get("files_errors"):
+            files_status = "частично"
+        if self.stats.get("dirs_skipped"):
+            files_status, files_detail = "частично", files_detail + f", пропущено папок {self.stats['dirs_skipped']}"
+        if getattr(self.args, "paths_only", False):
+            files_status, files_detail = "частично", files_detail + "; только указанные пути — не весь профиль"
+
+        mem_status, mem_detail = "полностью", f"проверено регионов памяти {self.stats.get('proc_mem_scanned', 0)}"
+        if getattr(self.args, "no_memory", False):
+            mem_status, mem_detail = "не смотрели", "память процессов не проверялась (--no-memory)"
+        if getattr(self.args, "memory_only", False) and self.stats.get("proc_mem_scanned", 0) > 0:
+            mem_status, mem_detail = "полностью", f"память процессов — цель запуска: {self.stats['proc_mem_scanned']} регионов"
+        if getattr(self.args, "memory_only", False):
+            mem_status, mem_detail = "полностью", f"память процессов — цель запуска: {self.stats.get('proc_mem_scanned', 0)} регионов"
+        if self.stats.get("proc_mem_denied"):
+            mem_status, mem_detail = "частично", mem_detail + f", недоступно регионов {self.stats['proc_mem_denied']}"
+
+        ar_status, ar_detail = "полностью", f"записей автозагрузки {len(self.autoruns)}"
+        if getattr(self.args, "memory_only", False):
+            ar_status, ar_detail = "не смотрели", "автозагрузка не собиралась (--memory-only)"
+
+        online_status, online_detail = "частично", f"VT проверено {self.stats.get('vt_checked', 0)} (top-N, не весь набор), OpenTIP {self.stats.get('opentip_checked', 0)}"
+        if getattr(self.args, "offline", False) or (getattr(self.args, "no_vt", False) and getattr(self.args, "no_opentip", False)):
+            online_status, online_detail = "не смотрели", "офлайн-режим: сетевые проверки выключены"
+        elif getattr(self.args, "no_vt", False):
+            online_detail += "; VT выключен (--no-vt)"
+        elif getattr(self.args, "no_opentip", False):
+            online_detail += "; OpenTIP выключен (--no-opentip)"
+
+        rights_status, rights_detail = "полностью", "права администратора были"
+        if not self.admin:
+            rights_status, rights_detail = "частично", "без прав администратора — часть папок и процессов не смотрели"
+
+        severity = {"полностью": 0, "частично": 1, "не смотрели": 2}
+        blocks = {"файлы": block(files_status, files_detail), "память процессов": block(mem_status, mem_detail),
+                  "автозагрузка": block(ar_status, ar_detail), "VT/OpenTIP онлайн": block(online_status, online_detail),
+                  "права": block(rights_status, rights_detail)}
+        cap_sev = 1 if (getattr(self.args, "no_memory", False) or getattr(self.args, "offline", False)) else 2
+        overall = max((severity.get(b["status"], 1) for b in blocks.values()), default=0)
+        overall = min(overall, cap_sev)
+        names = {0: "полностью", 1: "частично", 2: "не смотрели"}
+        return {"verdict": names[overall], "blocks": blocks, "admin": bool(self.admin), "mode": "full" if self.args.full else "quick",
+                "files_scanned": self.stats.get("files_scanned", 0), "files_errors": self.stats.get("files_errors", 0),
+                "proc_mem_scanned": self.stats.get("proc_mem_scanned", 0), "proc_mem_denied": self.stats.get("proc_mem_denied", 0),
+                "autoruns": len(self.autoruns), "vt_checked": self.stats.get("vt_checked", 0),
+                "opentip_checked": self.stats.get("opentip_checked", 0)}
+
     def note(self, text):
         if text not in self.notes:
             self.notes.append(text)
@@ -1445,6 +1497,7 @@ class Scanner:
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
             "autoruns": self.autoruns,
             "baseline_diff": self.baseline_diff,
+            "coverage": self.coverage_view(),
         }
 
 
@@ -1623,6 +1676,11 @@ def render_html(sc, files, procs):
     parts.append(f"<div class='muted'>Базы: хешей — {n_hashes}, правил YARA — {sc.rules_count}"
                  + (f", обновлены {esc(db.get('updated'))}" if db.get("updated") else "")
                  + f"; на VirusTotal проверено файлов: {sc.stats['vt_checked']}.</div>")
+    cov = sc.coverage_view()
+    cov_rows = "".join(f"<li><b>{esc(k)}</b> — {esc(str(v.get('status')))}: {esc(str(v.get('detail')))}</li>" for k, v in cov.get("blocks", {}).items())
+    parts.append(f"<div class='summary'><h2>Покрытие этой проверки</h2><p class='muted'>Вердикт покрытия: <b>{esc(str(cov.get('verdict')))}</b>"
+                 f" (режим {esc(str(cov.get('mode')))}, админ: {'да' if cov.get('admin') else 'нет'}). "
+                 "Не нашли — не значит не смотрели: каждый блок честно помечен.</p><ul>" + cov_rows + "</ul></div>")
     if sc.notes:
         parts.append("<h2>Ограничения этой проверки</h2><div class='notes'><ul>"
                      + "".join(f"<li>{esc(n)}</li>" for n in sc.notes) + "</ul></div>")

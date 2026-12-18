@@ -388,6 +388,14 @@ function renderSummary(result) {
     const rcText = rc === -1 ? t('scanCancelled') : (rcLabels[rc] ?? `${rc}`);
     element.insertAdjacentHTML('beforeend', `<p class="note rc">${escapeHtml(t('exitCode'))}: <b>${rc}</b> — ${escapeHtml(rcText)}</p>`);
   }
+
+  const cov = result.coverage ?? null;
+  if (cov && cov.verdict) {
+    const badge = { 'полностью': 'ok', 'частично': 'warn', 'не смотрели': 'warn' }[cov.verdict] || 'info';
+    const blockLines = (Object.entries(cov.blocks || {}).map(([k, v]) =>
+      `${escapeHtml(k)}: ${escapeHtml(v && v.status ? v.status : '')} — ${escapeHtml(v && v.detail ? v.detail : '')}`)).join('<br>');
+    element.insertAdjacentHTML('beforeend', `<p class="note ${escapeHtml(badge)}">${escapeHtml(t('coverage'))}: <b>${escapeHtml(cov.verdict)}</b> (${escapeHtml(cov.mode || '')}, admin: ${cov.admin ? t('yes') : t('no')})<br>${blockLines}</p>`);
+  }
 }
 
 function sanitizeNote(text) {

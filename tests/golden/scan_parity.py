@@ -58,7 +58,7 @@ def normalize_report(raw):
     except Exception:
         return normalize_text(raw)
     if isinstance(obj, dict):
-        for k in ("processes", "autoruns", "stats", "version", "admin", "notes", "started", "baseline_diff"):
+        for k in ("processes", "autoruns", "stats", "version", "admin", "notes", "started", "baseline_diff", "coverage"):
             obj.pop(k, None)
         files = obj.get("files")
         if isinstance(files, list):

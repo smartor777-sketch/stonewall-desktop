@@ -53,6 +53,8 @@ pub struct ScanResult {
     pub counts: ScanCounts,
     pub stats: ScanStats,
     pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<serde_json::Value>,
     pub findings: Vec<UiFinding>,
     pub log_tail: Vec<String>,
 }
@@ -234,6 +236,7 @@ pub fn parse_report(
             vt_checked: as_u64(stats.and_then(|s| s.get("vt_checked"))),
         },
         notes,
+        coverage: value.get("coverage").cloned(),
         findings,
         log_tail,
     }

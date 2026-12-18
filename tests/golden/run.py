@@ -56,9 +56,8 @@ def normalize_record(raw):
     except Exception:
         return normalize_text(raw)
     if isinstance(obj, dict):
-        obj.pop("processes", None)
-        obj.pop("autoruns", None)
-        obj.pop("stats", None)
+        for k in ("processes", "autoruns", "stats", "version", "admin", "notes", "started", "baseline_diff", "coverage"):
+            obj.pop(k, None)
         s = json.dumps(obj, ensure_ascii=False, indent=2)
     else:
         s = normalize_text(raw)

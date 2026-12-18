@@ -42,6 +42,7 @@ export const messages = {
   scanCancelling: 'Stopping scan…',
   scanCancelled: 'Check interrupted by user.',
   exitCode: 'Exit code',
+  coverage: 'Coverage of this check',
   updateDbBusy: 'Updating databases…',
   keySaved: 'Key saved',
   vtKeyPrompt: 'No VirusTotal key. Enter it to check files online.',
