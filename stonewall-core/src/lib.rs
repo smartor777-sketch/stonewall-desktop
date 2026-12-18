@@ -244,6 +244,51 @@ pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
     names
 }
 
+pub fn custom_rule_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    // Принимает уровень db (python common RULES_CUSTOM_DIR) И уровень db/rules_custom напрямую.
+    let resolved = if dir.join("rules_custom").exists() { dir.join("rules_custom") } else { dir.to_path_buf() };
+    if let Ok(entries) = std::fs::read_dir(&resolved) {
+        for e in entries.flatten() {
+            if let Some(n) = e.file_name().to_str() {
+                let l = n.to_lowercase();
+                if l.ends_with(".yar") || l.ends_with(".yara") { out.push(e.path()); }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn yara_matches_custom(dir: &std::path::Path, data: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let files = custom_rule_files(dir);
+    if files.is_empty() {
+        return names;
+    }
+    let mut compiler = yara_x::Compiler::new();
+    let mut any = 0usize;
+    for f in &files {
+        if let Ok(mut text) = std::fs::read_to_string(f) {
+            let t = text.strip_prefix("\u{feff}").unwrap_or(&text);
+            if compiler.add_source(t).is_ok() { any += 1; }
+        }
+    }
+    if any == 0 {
+        return names;
+    }
+    let rules = compiler.build();
+    let mut scanner = yara_x::Scanner::new(&rules);
+    let results = match scanner.scan(data) {
+        Ok(r) => r,
+        Err(_) => return names,
+    };
+    for r in results.matching_rules() {
+        names.push(r.identifier().to_string());
+    }
+    names
+}
+
 
 fn lib_strip_ext(name: &str) -> String {
     let exts = ["ocx", "sys", "dll"];

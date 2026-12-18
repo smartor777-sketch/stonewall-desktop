@@ -13,6 +13,7 @@ fn main() {
     let mut imphash_contains: Option<String> = None;
     let mut imphash_of: Option<String> = None;
     let mut yara_of: Option<String> = None;
+    let mut yara_custom_dir: Option<String> = None;
     let mut imphash_dump: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -22,11 +23,15 @@ fn main() {
             "--contains" => contains = args.next(),
             "--imphash-contains" => imphash_contains = args.next(),
             "--yara-of" => { yara_of = args.next(); }
+            "--yara-custom-dir" => { yara_custom_dir = args.next(); }
             "--imphash-of" => imphash_of = args.next(),
             "--imphash-dump" => imphash_dump = args.next(),
             _ => {}
         }
     }
+    let yara_custom_dir = yara_custom_dir
+        .or_else(|| std::env::var("STONEWALL_RULES_CUSTOM_DIR").ok())
+        .filter(|s| !s.is_empty());
     let dir = data_dir(data_arg.as_deref());
     if let Some(v) = imphash_dump {
         let found = stonewall_core::imphash_of_file(Path::new(&v));
@@ -41,10 +46,15 @@ fn main() {
         return;
     }
     if let Some(p) = yara_of {
-        let yara_file = std::path::Path::new(&p).with_file_name("eicar.yar");
-        let rul = std::fs::read_to_string(&yara_file).unwrap_or_default();
-        let data = std::fs::read(&p).unwrap_or_default();
-        let names = stonewall_core::yara_matches(&rul, &data);
+        let custom_dir = yara_custom_dir.as_deref().map(PathBuf::from).or_else(|| std::env::var("STONEWALL_RULES_CUSTOM_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from));
+        let use_custom = custom_dir.as_ref().map(|d| !stonewall_core::custom_rule_files(d).is_empty()).unwrap_or(false);
+        let names = if use_custom {
+            stonewall_core::yara_matches_custom(custom_dir.as_deref().unwrap(), &std::fs::read(&p).unwrap_or_default())
+        } else {
+            let yara_file = std::path::Path::new(&p).with_file_name("eicar.yar");
+            let rul = std::fs::read_to_string(&yara_file).unwrap_or_default();
+            stonewall_core::yara_matches(&rul, &std::fs::read(&p).unwrap_or_default())
+        };
         let fnm = Path::new(&p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         println!("{}", serde_json::to_string(&serde_json::json!({"file": fnm, "yara_matches": names})).expect("json"));
         return;
