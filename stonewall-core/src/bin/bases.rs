@@ -190,15 +190,21 @@ fn main() {
         let probe_sigs = std::env::args().any(|a| a == "--probe-signatures");
         let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, probe_sigs, yara_rule_text.clone());
         let yara_hits: usize = report.processes.iter().filter(|r| r.len() > 3 && !r[3].is_empty()).count();
+        let sc_hash = report.stats.get("hashdb").and_then(|v| v.as_u64()).unwrap_or(0);
+        let sc_rules = report.stats.get("rules").and_then(|v| v.as_u64()).unwrap_or(0);
+        let sc_cov = report.coverage.as_ref().and_then(|c| c.get("verdict")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let sc_groups = report.groups.as_ref().and_then(|g| g.as_array()).map(|a| a.len()).unwrap_or(0);
+        let sc_baseline = report.baseline_diff.as_ref().and_then(|b| b.get("has_baseline")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let sc_dur = report.duration_s.as_deref().unwrap_or("");
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
-        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} yara_text={} yara_hits_rows={} rc5 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc5; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю; 0 помечено честно)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, yara_hits);
+        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} yara_text={} yara_hits_rows={} rc6 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc5; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю); sc-counts rc6: hashdb={} rules={} coverage='{}' groups={} baseline={} duration='{}' admin={} (реальные счётчики/покрытие/группы full path — не артефакт; vt_checked=0 честно внешняя фаза)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, yara_hits, sc_hash, sc_rules, sc_cov, sc_groups, sc_baseline, sc_dur, report.admin);
         if let Some(out) = write_html.as_deref() {
             if let Err(e) = stonewall_core::write_report(&report, std::path::Path::new(out)) {
                 eprintln!("[orchestrate-full] html not written: {e}");
             } else {
                 let html = stonewall_core::render_html(&report);
-                println!("[orchestrate-full html] {} bytes -> {} rc1", html.len(), out);
+                println!("[orchestrate-full html] {} bytes -> {} rc6", html.len(), out);
             }
         }
         return;

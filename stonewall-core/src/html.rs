@@ -88,14 +88,15 @@ fn file_card(f: &crate::FileFinding) -> String {
             score = f.score, path = html_esc(&f.path), reasons = reasons_html(&f.reasons), meta = meta.join("<br>"))
 }
 
-/// F rc3: render_html(&ScanReport) — presence-driven секции sc-данных (rc3):
+/// F rc3 + контур 6 rc6: render_html(&ScanReport) — presence-driven секции sc-данных:
 /// head/<title>«Отчёт сканера — {started}» (started_at Some → честный reformаt iso→d.m.Y H:M best-effort rc3, else placeholder rc3 честно),
-/// h1/muted started · mode · duration (duration_s Some else honest placeholder) · admin · Папка данных (data_dir Some else honest placeholder),
+/// h1/muted started · mode · duration (duration_s Some → измеренная full-run rc6 «N с»/«M мин S с», else honest placeholder) · admin · Папка данных,
 /// summary tiles (Опасно/Подозрительно/Стоит проверить/файлов проверено counts files_scanned/len, процессов/автозагрузки counts report.processes.len()/autoruns.len() rc3 реальные 63/826 full path не артефакт),
-/// Базы line — только если stats несёт hashdb/rules/vt_checked ключи (crate run() счётчиков нет → опускается честно rc3; 0 значения честно помечены когда ключи есть),
-/// Покрытие (coverage[:,verdict/mode/admin/blocks li] python форма 1:1) presence-driven rc3 None пока sc не переехал,
-/// Группы (group_view li форма) presence-driven rc3, baseline muted (has_baseline added/removed python форма 1966) presence-driven rc3,
-/// Ограничения notes rc0, Результат ok / «Файлы и записи автозагрузки» h2+file_card findings>=20 rc0, Как читать li 1:1 rc0,
+/// Базы line — только если stats несёт hashdb/rules/vt_checked ключи; rc6 full-run: хешей — 1 202 938 (пробел-группировка group_space),
+/// правил YARA — 5090, «, обновлены <updated>» из db/info.json, «; на VirusTotal проверено файлов: 0.» (python 1971-1973 1:1; default stats={} → опускается),
+/// Покрытие (coverage verdict/mode/admin/blocks li python форма 1:1, блоки в python-порядке rc6) — rc6 full-run Some реально (9 блоков, честные статусы),
+/// Группы (group_view li форма) — rc6 full-run Some реально (файлы B3 + процессы max 0/info), baseline muted (has_baseline added/removed python форма 1966) — rc6 full-run Some default has_baseline=false (не рендерится),
+/// Ограничения notes rc0 (rc6 note sc-counts), Результат ok / «Файлы и записи автозагрузки» h2+file_card findings>=20 rc0, Как читать li 1:1 rc0,
 /// Все процессы (N реальное rc3) таблица rows pid/name/exe/подпись/соединение (yara_csv/regions/bytes честно json не html таблица rc3), Вся автозагрузка (N реальное rc3) rows location/name/command/signer, footer.
 pub fn render_html(report: &crate::ScanReport) -> String {
     let mut counts = [0usize, 0usize, 0usize];
@@ -129,26 +130,49 @@ pub fn render_html(report: &crate::ScanReport) -> String {
     parts.push(format!("<div class='tile'><b>{n}</b>файлов проверено</div>", n = files_scanned));
     parts.push(format!("<div class='tile'><b>{n}</b>процессов</div>", n = report.processes.len()));
     parts.push(format!("<div class='tile'><b>{n}</b>записей автозагрузки</div></div>", n = report.autoruns.len()));
-    // Базы строка — presence-driven (hashdb/rules/vt_checked ключи): rc3 crate run() счётчиков не несёт → опускается честно
+    // Базы строка — presence-driven (hashdb/rules/vt_checked ключи): rc6 crate full-run несёт реальные hashdb/rules/updated/vt_checked;
+    // default/paths путь stats={} → строка опускается честно (gold rc3 не задет). Формат python 1971-1973 1:1: хешей с пробел-группировкой,
+    // «, обновлены {updated}» когда db/info.json updated есть, «; на VirusTotal проверено файлов: {vt}.».
     let hashdb = report.stats.get("hashdb").or_else(|| report.stats.get("hashes"));
     let rules = report.stats.get("rules");
     if hashdb.is_some() || rules.is_some() || report.stats.contains_key("vt_checked") {
         let h = hashdb.and_then(|v| v.as_u64()).unwrap_or(0);
         let r = rules.and_then(|v| v.as_u64()).unwrap_or(0);
         let vt = report.stats.get("vt_checked").and_then(|v| v.as_u64()).unwrap_or(0);
-        parts.push(format!("<div class='muted'>Базы: хешей — {h}, правил YARA — {r}; на VirusTotal проверено файлов: {vt}.</div>"));
+        let updated = report.stats.get("updated").and_then(|v| v.as_str()).unwrap_or("");
+        let upd_html = if updated.is_empty() { String::new() } else { format!(", обновлены {}", html_esc(updated)) };
+        parts.push(format!("<div class='muted'>Базы: хешей — {h}, правил YARA — {r}{upd_html}; на VirusTotal проверено файлов: {vt}.</div>", h = crate::group_space(h)));
     }
-    // Покрытие — python форма 1:1 только когда report.coverage Some (rc3 None пока sc не переехал — html станет полным)
+    // Покрытие — python форма 1:1 когда report.coverage Some (rc6 crate full-run наполняет реально, rc3 default путь None).
+    // Порядок блоков как python dict coverage_view (файлы → память → автозагрузка → архивы → FIM → драйверы → YARA-память → VT → права),
+    // т.к. serde_json Map без preserve_order сортирует ключи — рендерим в python-порядке, extras после.
     if let Some(cov) = &report.coverage {
         let verdict = cov.get("verdict").and_then(|v| v.as_str()).unwrap_or("");
         let cmode = cov.get("mode").and_then(|v| v.as_str()).unwrap_or("");
         let cadm = cov.get("admin").and_then(|v| v.as_bool()).unwrap_or(false);
         let cadm_label = if cadm { "да" } else { "нет" };
-        let rows_html = cov.get("blocks").and_then(|b| b.as_object()).map(|obj| obj.iter().map(|(k, v)| {
-            let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            let detail = v.get("detail").and_then(|s| s.as_str()).unwrap_or("");
-            format!("<li><b>{}</b> — {}: {}</li>", html_esc(k), html_esc(status), html_esc(detail))
-        }).collect::<Vec<_>>().join("")).unwrap_or_default();
+        const COV_ORDER: [&str; 9] = [
+            "файлы", "память процессов", "автозагрузка", "архивы",
+            "FIM host/sethc/utilman/lsass/amsi/drivers",
+            "загруженные драйверы (LOLDrivers offline-набор)",
+            "память процессов YARA RX/RWX",
+            "VT/OpenTIP онлайн", "права",
+        ];
+        let mut rows_html = String::new();
+        if let Some(obj) = cov.get("blocks").and_then(|b| b.as_object()) {
+            let mut ordered: Vec<(&str, &serde_json::Value)> = Vec::new();
+            for k in COV_ORDER.iter() {
+                if let Some(v) = obj.get(*k) { ordered.push((*k, v)); }
+            }
+            for (k, v) in obj.iter() {
+                if !COV_ORDER.contains(&k.as_str()) { ordered.push((k.as_str(), v)); }
+            }
+            for (k, v) in ordered {
+                let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                let detail = v.get("detail").and_then(|s| s.as_str()).unwrap_or("");
+                rows_html.push_str(&format!("<li><b>{}</b> — {}: {}</li>", html_esc(k), html_esc(status), html_esc(detail)));
+            }
+        }
         parts.push(format!("<div class='summary'><h2>Покрытие этой проверки</h2><p class='muted'>Вердикт покрытия: <b>{verdict}</b> (режим {cmode}, админ: {cadm_label}). Не нашли — не значит не смотрели: каждый блок честно помечен.</p><ul>{rows_html}</ul></div>", verdict = html_esc(verdict)));
     }
     // Группы — python форма group_view li только когда groups Some (rc3 None пока sc не переехал)

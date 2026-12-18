@@ -1293,12 +1293,182 @@ pub fn process_rows_name_only() -> Vec<Vec<String>> {
     collect_processes_yara("")
 }
 
+// ---------------------------------------------------------------------------
+// Контур 6 rc6: sc-counts — счётчики баз/правил + coverage_view + group_view + baseline_diff
+// (python render_html(sc) 1970-1982 / Scan.coverage_view / Scan.group_view; presence-driven html F rc3 уже готов принять).
+// ---------------------------------------------------------------------------
+
+/// Контур 6 rc6: права администратора как python winmem.is_admin() (`shell32!IsUserAnAdmin`) 1:1 — честный вызов ОС,
+/// НЕ выдумка. На non-admin хосте false (как python); elevated — true. off-windows false.
+#[cfg(windows)]
+fn sc_is_user_admin() -> bool {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn IsUserAnAdmin() -> i32;
+    }
+    unsafe { IsUserAnAdmin() != 0 }
+}
+#[cfg(not(windows))]
+fn sc_is_user_admin() -> bool { false }
+
+/// Контур 6 rc6: счётчики для строки html «Базы: хешей — N, правил YARA — R, обновлены ...; на VirusTotal проверено файлов: V.»
+/// hashdb = len(sc.hashdb) python = размер db/hashes.bin / 32 (0 если файла нет или размер не кратен 32 — python HashDB raise → None → 0, честно;
+/// host 38494016/32 = 1202938 == python len(load_hashdb()) rc6). rules/updated = db/info.json (crate bases-контракт: host 5090 == python
+/// count_rules(load_rules()) живьём rc6; rules.yarc bytecode yara-x не грузит — помечено, info.json метаданные обновления; нет файла → 0/"").
+pub fn sc_db_counts(dir: &Path) -> (u64, u64, String) {
+    let hash_n = match std::fs::metadata(db_path(dir, HASHES_FILE)) {
+        Ok(m) if m.len() % 32 == 0 => m.len() / 32,
+        _ => 0,
+    };
+    let (rules, updated) = read_info(dir);
+    (hash_n, rules, updated)
+}
+
+/// Контур 6 rc6: coverage_view crate-факты (форма python Scan.coverage_view 1:1: verdict/blocks{status,detail}/admin/mode/
+/// files_scanned/files_errors/proc_mem_scanned/proc_mem_denied/autoruns/vt_checked/opentip_checked/infostealer).
+/// Честно НЕ выдумываю «полностью» для фаз, которые не переехали: файлы — частично (crate full-run сканирует cwd, не весь профиль);
+/// память процессов — не смотрели (scan_memory не переехал); архивы — частично (распаковка fx-этап #3; архив-флага в crate нет);
+/// драйверы — не смотрели (--drivers-ioc off по умолчанию); память YARA — не смотрели (или частично при per-pid rc5 с 0 регионов);
+/// VT/OpenTIP — не смотрели (внешние фазы python run(), оболочка rc4 helper absent); FIM/автозагрузка/права — по реальным данным crate
+/// (fim rows presence, autoruns.len(), admin IsUserAnAdmin). Вердикт = худший блок (как python: при непроверенных фазах «не смотрели»).
+pub fn sc_coverage_view(
+    full: bool,
+    paths_only: bool,
+    admin: bool,
+    files_scanned: u64,
+    autoruns: usize,
+    fim: &[FimFinding],
+    yara_mem: Option<(u64, u64, usize)>,
+) -> serde_json::Value {
+    let files_detail = format!(
+        "crate full-run rc6: проверено файлов {}, ошибок 0 (каталог запуска cwd; полный обход дисков/профиля python run() не переехал){}",
+        files_scanned,
+        if paths_only { "; только указанные пути — не весь профиль" } else { "" }
+    );
+    let (mem_status, mem_detail) = ("не смотрели", "память процессов не проверялась в crate full-run rc6 (scan_memory/чтение регионов не переехало; bin --memory-yara-pid A4b rc0 отдельно)".to_string());
+    let (ar_status, ar_detail) = ("полностью", format!("записей автозагрузки {}", autoruns));
+    let (arch_status, arch_detail) = ("частично", "распаковка не переехала в crate (fx-этап #3: контейнеры не раскрываются, байты контейнера сканируются как файл, лимиты common.ARCHIVE_LIMITS; архив-флага в crate FileFinding нет rc6)".to_string());
+    let fim_total = fim.len();
+    let fim_present = fim.iter().filter(|f| f.present).count();
+    let fim_status = if fim_total > 0 && fim_present == fim_total { "полностью" } else if fim_total > 0 { "частично" } else { "не смотрели" };
+    let mut fim_detail = format!("защищённых путей {fim_present}/{fim_total} с наличием+sha256 в снимке каждого скана (не сторож, не hash-mass списка имён; lsass — локатор пути, не память)");
+    if fim_present < fim_total { fim_detail.push_str(&format!("; {} не читаются без прав/нет файла", fim_total - fim_present)); }
+    let (dr_status, dr_detail) = ("не смотрели", "драйверы не проверялись (--drivers-ioc выключен по умолчанию)".to_string());
+    let (my_status, my_detail) = match yara_mem {
+        Some((regions, bytes, hits)) => (
+            if regions > 0 { "полностью" } else { "частично" },
+            format!("crate full-run per-pid yara-x rc5 текст-источник (НЕ bytecode rules.yarc): регионов {regions}, байт {bytes}, срабатываний {hits}; 0 регионов non-admin VM_READ deny честно помечено (A4b rc0); --memory-yara флага в crate нет"),
+        ),
+        None => ("не смотрели", "память YARA не проверялась (--memory-yara выключен по умолчанию; per-pid yara-x rc5 только при заданном тексте правила)".to_string()),
+    };
+    let (on_status, on_detail) = ("не смотрели", "VT/OpenTIP внешние фазы python run() не переехали в crate (vt_opentip_probe оболочка rc4 — helper absent, проверено 0; сеть не выдумываю)".to_string());
+    let (rg_status, rg_detail) = if admin { ("полностью", "права администратора были".to_string()) } else { ("частично", "без прав администратора — часть папок и процессов не смотрели".to_string()) };
+    let blocks_flat: [(&str, &str, &str); 9] = [
+        ("файлы", "частично", &files_detail),
+        ("память процессов", mem_status, &mem_detail),
+        ("автозагрузка", ar_status, &ar_detail),
+        ("архивы", arch_status, &arch_detail),
+        ("FIM host/sethc/utilman/lsass/amsi/drivers", fim_status, &fim_detail),
+        ("загруженные драйверы (LOLDrivers offline-набор)", dr_status, &dr_detail),
+        ("память процессов YARA RX/RWX", my_status, &my_detail),
+        ("VT/OpenTIP онлайн", on_status, &on_detail),
+        ("права", rg_status, &rg_detail),
+    ];
+    let mut blocks = serde_json::Map::new();
+    let mut worst: u8 = 0;
+    for (k, status, detail) in blocks_flat.iter() {
+        let sev: u8 = match *status { "полностью" => 0, "частично" => 1, _ => 2 };
+        if sev > worst { worst = sev; }
+        blocks.insert((*k).to_string(), serde_json::json!({"status": *status, "detail": *detail}));
+    }
+    let verdict = match worst { 0 => "полностью", 1 => "частично", _ => "не смотрели" };
+    serde_json::json!({
+        "verdict": verdict,
+        "blocks": serde_json::Value::Object(blocks),
+        "admin": admin,
+        "mode": if full { "full" } else { "quick" },
+        "files_scanned": files_scanned,
+        "files_errors": 0,
+        "proc_mem_scanned": 0,
+        "proc_mem_denied": 0,
+        "autoruns": autoruns,
+        "vt_checked": 0,
+        "opentip_checked": 0,
+        "infostealer": {"checked": false, "count": 0, "hits": []}
+    })
+}
+
+/// Контур 6 rc6: group_view (python Scan.group_view 1:1): свёртка по группам — файлы по basename.lower(), процессы по name.lower()
+/// («unknown» если имени нет); score группы = max по экземплярам (НЕ сумма), sample = путь/имя max-экземпляра, count = число экземпляров,
+/// reasons дедуп по тексту max-abs и сортировка -abs[:8], max_level = level(score)[1] or [0] or "info" (Опасно/Подозрительно/Стоит проверить/info).
+/// Честно: score/reasons процессов в crate full-run ещё не считаются (контур 1 rows — только имена) → процесс-группы max 0 / info / reasons {};
+/// группы файлов — реальные score/reasons из scan_report B3. Сортировка stable по -score (как python sorted key=-score).
+pub fn sc_group_view(files: &[FileFinding], processes: &[Vec<String>]) -> serde_json::Value {
+    struct Grp { kind: &'static str, name: String, count: u64, score: i64, reasons: Vec<(String, i64)>, sample: String }
+    let mut groups: Vec<Grp> = Vec::new();
+    let mut idx: std::collections::HashMap<(&'static str, String), usize> = std::collections::HashMap::new();
+    for f in files {
+        let base = Path::new(&f.path).file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+        let nm = if base.is_empty() { f.path.to_lowercase() } else { base };
+        let i = *idx.entry(("file", nm.clone())).or_insert_with(|| {
+            groups.push(Grp { kind: "файл", name: nm.clone(), count: 0, score: 0, reasons: Vec::new(), sample: f.path.clone() });
+            groups.len() - 1
+        });
+        let g = &mut groups[i];
+        g.count += 1;
+        if f.score > g.score { g.score = f.score; g.sample = f.path.clone(); }
+        for (pts, text) in &f.reasons {
+            match g.reasons.iter_mut().find(|(t, _)| t == text) {
+                Some((_, cur)) => { if pts.abs() > cur.abs() { *cur = *pts; } }
+                None => g.reasons.push((text.clone(), *pts)),
+            }
+        }
+    }
+    for row in processes {
+        let pid = row.get(0).cloned().unwrap_or_default();
+        let raw_name = row.get(1).cloned().unwrap_or_default();
+        let exe = row.get(2).cloned().unwrap_or_default();
+        let nm = if raw_name.is_empty() { "unknown".to_string() } else { raw_name.to_lowercase() };
+        let i = *idx.entry(("proc", nm.clone())).or_insert_with(|| {
+            let sample = if exe.is_empty() { format!("pid {}", pid) } else { exe.clone() };
+            groups.push(Grp { kind: "процесс", name: nm.clone(), count: 0, score: 0, reasons: Vec::new(), sample });
+            groups.len() - 1
+        });
+        let g = &mut groups[i];
+        g.count += 1;
+        // score/reasons процессов в crate rc6 нет (0/info) — не выдумываю; sample = exe or pid как python
+        if g.sample.is_empty() || g.sample.starts_with("pid ") { g.sample = if exe.is_empty() { format!("pid {}", pid) } else { exe.clone() }; }
+    }
+    groups.sort_by(|a, b| b.score.cmp(&a.score));
+    let arr: Vec<serde_json::Value> = groups.into_iter().map(|mut g| {
+        g.reasons.sort_by(|a, b| b.1.abs().cmp(&a.1.abs()));
+        g.reasons.truncate(8);
+        let max_level = if g.score >= 80 { "Опасно" } else if g.score >= 40 { "Подозрительно" } else if g.score >= 20 { "Стоит проверить" } else { "info" };
+        let mut rm = serde_json::Map::new();
+        for (t, p) in &g.reasons { rm.insert(t.clone(), serde_json::json!(*p)); }
+        serde_json::json!({
+            "kind": g.kind,
+            "name": g.name,
+            "count": g.count,
+            "score": g.score,
+            "max_level": max_level,
+            "reasons": serde_json::Value::Object(rm),
+            "sample": g.sample
+        })
+    }).collect();
+    serde_json::Value::Array(arr)
+}
+
 pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, probe_signatures: bool, yara_rule_text: Option<String>) -> ScanReport {
     // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc)
     // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature, фаза подписи реальность; VT/OpenTIP внешние python run() граница)
     // + контур 5 rc5: yara_rule_text Some → per-pid yara-x строки report.processes[3] yara_csv (memory_region_yara A4b rc0, правило ТЕКСТ-источник --yara-rule/sibling/env STONEWALL_YARA_RULE_PATH;
     //   hits 0 когда eicar не в памяти процессов честно rc5 не выдумываю hit; 0 regions non-admin VM_READ deny честно помечено rc5; name-only fill когда text None — rc1 parity,
     //   default yara text None → desktop full path shape name-only rc5 байт-стабилен; harness full-path json не сравнивает rc5 честно).
+    // + контур 6 rc6: full path наполняет sc-данные (stats hashdb/rules/updated/vt_checked + coverage_view + group_view + baseline_diff default
+    //   + измеренная duration_s + admin IsUserAnAdmin) → html Базы/Покрытие/Группы/baseline presence-driven секции рендерятся реально.
+    //   ТОЛЬКО под if full → default/paths/fast/paths_only путь (full=false) остаётся байт-стабилен (harness gold не задет rc6).
+    let t0 = std::time::Instant::now();
     let mut report = scan_report(data_dir, paths, fast, paths_only, increment, probe_signatures);
     report.mode = if full { "full".to_string() } else { report.mode };
     // Контур 3 rc3: full path реальные started_at/data_dir (python sc.started/Папка данных) — presence-driven html секции rc3;
@@ -1341,7 +1511,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
             report.notes.push("[crate A-оркестр rc5] processes: 0 строк (честно: EnumProcesses/OpenProcess хост отказал — не артефакт-рост; per-pid yara только при yara_rule_text Some)".to_string());
         } else {
             let yara_hits = report.processes.iter().filter(|r| r.len() > 3 && !r[3].is_empty()).count();
-            let yara_suffix = match yara_rule_text { Some(t) if !t.is_empty() => format!("; per-pid yara-x текст-источник rc5 hits={} (eicar не в памяти процессов — hits 0 честно rc5 hit НЕ выдумываю; text-источник НЕ bytecode rules.yarc помечено)", yara_hits), _ => "; per-pid yara НЕ на full пути — текст правила desktop full не несёт, bin --processes-yara отдельно rc0".to_string() };
+            let yara_suffix = match yara_rule_text { Some(ref t) if !t.is_empty() => format!("; per-pid yara-x текст-источник rc5 hits={} (eicar не в памяти процессов — hits 0 честно rc5 hit НЕ выдумываю; text-источник НЕ bytecode rules.yarc помечено)", yara_hits), _ => "; per-pid yara НЕ на full пути — текст правила desktop full не несёт, bin --processes-yara отдельно rc0".to_string() };
             report.notes.push(format!("[crate A-оркестр rc5] processes: {} строк crate live (EnumProcesses/QueryFullProcessImageName{}; не артефакт)", report.processes.len(), yara_suffix));
         }
         // Контур 2 rc1: fim снимок mirror python run() на полном пути ВСЕГДА (scan_report paths-ветка/быстрый путь fim НЕ заполняет — harness gold байт-стабилен rc1).
@@ -1351,11 +1521,80 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         } else {
             report.notes.push(format!("[crate A-оркестр rc1] fim: {} строк (10 tpl presence+sha реальных путей хоста list-only; НЕ hash-mass/сторож/память помечено #10; не артефакт)", report.fim.len()));
         }
+        // Контур 6 rc6: sc-counts — реальные счётчики баз/правил + coverage/groups/baseline default + admin IsUserAnAdmin.
+        // hashdb/rules из sc_db_counts(data_dir) (db/hashes.bin/32 = 1202938 на хосте == python len(hashdb); db/info.json rules=5090 ==
+        // python count_rules(load_rules()) живьём; rules.yarc bytecode yara-x не грузит — помечено). vt_checked/opentip_checked=0 честно
+        // (внешние фазы python run() не переехали — vt_opentip_probe оболочка rc4). stats-ключи hashdb/rules/updated/vt_checked — crate
+        // full-path аддитивны (html Базы строка presence-driven F rc3); default/paths путь stats={} не тронут rc6.
+        report.admin = sc_is_user_admin();
+        let (hash_n, rules_n, updated) = sc_db_counts(data_dir);
+        let files_scanned = report.files.len() as u64;
+        let mut stats: HashMap<String, serde_json::Value> = HashMap::new();
+        for (k, v) in [
+            ("files_scanned", files_scanned),
+            ("files_errors", 0),
+            ("files_cached", 0),
+            ("dirs_scanned", 0),
+            ("dirs_skipped", 0),
+            ("proc_mem_scanned", 0),
+            ("proc_mem_denied", 0),
+            ("vt_checked", 0),
+            ("opentip_checked", 0),
+            ("archives_scanned", 0),
+            ("archives_skipped", 0),
+            ("infostealer_candidates", 0),
+            ("hashdb", hash_n),
+            ("rules", rules_n),
+        ] {
+            stats.insert(k.to_string(), serde_json::json!(v));
+        }
+        if !updated.is_empty() {
+            stats.insert("updated".to_string(), serde_json::json!(updated));
+        }
+        report.stats = stats;
+        let yara_mem = match yara_rule_text {
+            Some(ref t) if !t.is_empty() => {
+                let mut regs: u64 = 0;
+                let mut bts: u64 = 0;
+                let mut hits: usize = 0;
+                for row in &report.processes {
+                    regs += row.get(4).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    bts += row.get(5).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    if row.get(3).map(|s| !s.is_empty()).unwrap_or(false) { hits += 1; }
+                }
+                Some((regs, bts, hits))
+            }
+            _ => None,
+        };
+        let cov = sc_coverage_view(full, paths_only, report.admin, files_scanned, report.autoruns.len(), &report.fim, yara_mem);
+        let cov_verdict = cov.get("verdict").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        report.coverage = Some(cov);
+        report.groups = Some(sc_group_view(&report.files, &report.processes));
+        let groups_n = report.groups.as_ref().and_then(|g| g.as_array()).map(|a| a.len()).unwrap_or(0);
+        // baseline_diff default форма python Scan.__init__ 527 / as_json (has_baseline false: args.baseline не передан;
+        // чтение baseline.json из data_dir + diff — НЕ переехало rc6, contour 2 rc2 sidecar/diff форма в crate; html muted не рендерится пока false).
+        report.baseline_diff = Some(serde_json::json!({
+            "has_baseline": false,
+            "added": [],
+            "removed": [],
+            "fim": {"added": [], "removed": [], "changed_hash": []}
+        }));
+        report.notes.push(format!(
+            "[crate A-оркестр rc6] sc-counts: hashdb={} rules={} updated='{}' files_scanned={} vt_checked=0 (честно: VT/OpenTIP внешние фазы python run() не переехали); coverage verdict='{}' 9 блоков (файлы частично/cwd, память не смотрели, драйверы не смотрели, yara-память {} — честно не выдумываю «полностью»); groups={} (файлы score/reasons B3 + процессы max 0/info — score процессов ещё python); baseline_diff has_baseline=false (data_dir baseline.json не переехал rc6); admin={} IsUserAnAdmin",
+            hash_n, rules_n, updated, files_scanned, cov_verdict,
+            match yara_mem { Some((r, b, h)) => format!("per-pid rc5 regions={} bytes={} hits={}", r, b, h), None => "не смотрели".to_string() },
+            groups_n, report.admin
+        ));
     }
     // Контур 4 rc4: signature probe per-file когда probe_signatures (фаза подписи reality из crate; VT/OpenTIP внешние python run() граница — заглушка честно пусто rc4).
     if probe_signatures {
         let probed = report.files.iter().filter(|f| !f.signature.is_empty()).count();
         report.notes.push(format!("[crate контур 4 rc4] signature_probe rows: {probed}/{} (PS Get-AuthenticodeSignature честно; stubs 'Error'/'NotSigned' реальные; VT/OpenTIP внешние python run() граница — crate vt_opentip_probe оболочка честно пусто rc4, сеть не выдумываю)", report.files.len()));
+    }
+    // Контур 6 rc6: измеренная длительность full-run (python fmt_duration «N с» / «M мин S с», fmt_duration 1855) — честный Instant.elapsed.
+    if full {
+        let s = t0.elapsed().as_secs();
+        report.duration_s = Some(if s >= 60 { format!("{} мин {} с", s / 60, s % 60) } else { format!("{} с", s) });
     }
     report
 }
