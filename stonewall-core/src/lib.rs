@@ -271,7 +271,30 @@ pub fn yara_matches_custom(dir: &std::path::Path, data: &[u8]) -> Vec<String> {
     for f in &files {
         if let Ok(mut text) = std::fs::read_to_string(f) {
             let t = text.strip_prefix("\u{feff}").unwrap_or(&text);
-            if compiler.add_source(t).is_ok() { any += 1; }
+            // Уникализация имён правил на уровне текста (в yara-x 0.14 нет add_source_with_namespace —
+            // E0599, честно): префикс custom_<basename>_<ruleid> при совпадении namespace clash,
+            // чтобы два файла с одинаковым rule-id не затирали друг друга last-wins add_source.
+            // Не ломает pick-up rc0: правило EICAR_Custom_Pickup_Test → custom_eicar_custom_EICAR_Custom_Pickup_Test
+            // (отличный id от sibling EICAR_Test_File_Ascii); пустое имя правила не трогаем.
+            let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("custom");
+            let patched = t
+                .lines()
+                .map(|ln| {
+                    let trimmed = ln.trim();
+                    if trimmed.starts_with("rule ") {
+                        let rest = trimmed.trim_start_matches("rule").trim_start();
+                        if !rest.is_empty() && !rest.starts_with("custom_") {
+                            format!("rule custom_{stem}_{rest}")
+                        } else {
+                            ln.to_string()
+                        }
+                    } else {
+                        ln.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if compiler.add_source(patched.as_str()).is_ok() { any += 1; }
         }
     }
     if any == 0 {
