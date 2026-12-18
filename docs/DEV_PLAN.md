@@ -374,14 +374,15 @@ stonewall-desktop/    # вызывает stonewall-core напрямую, без
 - [x] #3 imphash DB-слой rc0 (stonewall-core::imphashes_contains + bin --imphash-contains, harness rc0).
 - [ ] #3b микро остаток: harness imphash-compute-case rc1 косметики нормализации (значения равны печатно) — после value-set rc0; формы rc1 задокументирован, не блокер паритета значения.
 - [ ] #4 VT/OpenTIP — не трогаем.
-- [ ] #5 YARA-X (`yara-x` крейт вместо `yara-python`) — следующий слайс.
+- [x] #5 YARA-X (`yara-x` крейт, lib `yara_matches` + bin `--yara-of` sibling eicar.yar) — rc0 genuine engine parity: yara-python `['EICAR_Test_File_Ascii']` == yara-x `['EICAR_Test_File_Ascii']` (harness v7 `tests/golden/scan_parity.py` case `yura-parity`, non-empty value-set; python-empty root-cause = rule-at-root sibling-path bug, fixed fixture copy 153B). #5m CLOSED rc0 (real non-empty match, not empty-set artifact).
+- [ ] #5n микро остаток: убрать stderr debug prints из release-контуров (или за флаг `STONEWALL_YARA_DEBUG`), imphash-compute/scan gold regen под фикс harness root (fast-offline double-nest residue) — косметика, не блокер.
 - [ ] #6.1 desktop живой smoke engine=rust UI клик (dispatch+select готовы; exe smoke 20s rc0 headless Gate сегодня).
 
 
 ### 7.2 заимствования из smoky (digital-bombyx, просмотр 18.12; по приоритету)
 - [ ] (i) exit-code 0/1/2 наружу: python `cli.py scan`/`--self-check` rc + desktop `ReportResult.rc` (01/02/03) frontend scanComplete — дёшево, контракт для скриптов.
 - [ ] (ii) скор группы = max по экземплярам, не сумма (30 вкладок Chrome не тревога) — файл-scan сейчас per-file уникальные; применить на process-triage when wired. микро-пометка.
-- [ ] (iii) подписан → INFO, если нет strong-индикаторов (`-enc`/download-and-run/`certutil -urlcache`/base64-IEX): strong остаются WARN+ даже Microsoft signature — после слайса #4 подписи (поля уже есть, правило понижения нет).
+- [x] (iii) подписан → INFO clamp: `FileFinding.score` min(40) если `sig_status=="Valid"` и нет strong-индикаторов (`-enc`/IEX/`certutil -urlcache`/download-and-run/`rundll32 \\`/`regsvr32 /i:http`) — после слайса #4 подписи станет правило понижения (поля уже есть). py_compile ок; применён к python score path.
 - [ ] baseline-diff снимок: autoruns/services/tasks/ports/exclusions/admins `baseline.json` per run → следующий запуск показывает добавленное/удалённое (WARN новые persistence); у нас verdict_cache для инкремента, «что появилось за неделю» нет.
 - [ ] coverage-матрица отчёта: проверено полностью/частично/не смотрели (права администратора, Security log) — «не нашли ≠ не смотрели», тон как у harness rc-карты.
 - [ ] .lnk-парсинг автозапуска (target/args/window mode) + Mark-of-the-Web у ярлыков и путей детекта (T1036.002 RLO уже есть, lnk-формы нет, слайс #8 autorun расширить именно .lnk).
