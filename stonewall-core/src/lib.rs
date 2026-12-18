@@ -1459,7 +1459,180 @@ pub fn sc_group_view(files: &[FileFinding], processes: &[Vec<String>]) -> serde_
     serde_json::Value::Array(arr)
 }
 
-pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, probe_signatures: bool, yara_rule_text: Option<String>) -> ScanReport {
+// ---------------------------------------------------------------------------
+// Контур 7 rc7: baseline diff на data_dir (python run() 1724-1728: fim_snapshot → _baseline_diff(prev) при --baseline →
+// baseline_write(DATA_DIR/baseline.json) каждый run). Дифф логика 1:1 python Scan._baseline_diff 549-588: FIM rows (dict path/present/
+// sha256/size/admin_readable — идентичны python common.fim_snapshot 1:1, changed_hash при непустом текущем sha256 и отличии),
+// autoruns — строки: python хранит str(dict) с path/signer/motw (Python-repr quirk), crate row = [hive,sub,name,command] →
+// crate identity 'hive\sub|name|command' (честно помечено: cross-engine baseline autoruns даёт churn один раз, crate↔crate стабилен).
+// Запись snapshot: атомарно tmp+rename, форма python baseline_write {at,mode,admin,autoruns sorted unique,fim} (порядок ключей python).
+// ---------------------------------------------------------------------------
+
+/// Контур 7 rc7: локальное время `YYYY-MM-DDTHH:MM:SS` (python started.isoformat(timespec="seconds") 1:1) —
+/// kernel32!GetLocalTime (честный вызов ОС, БЕЗ chrono в core — Dependency Lock; off-windows пусто).
+#[cfg(windows)]
+pub fn local_iso_now() -> String {
+    #[repr(C)]
+    struct SystemTime { w_year: u16, w_month: u16, w_day_of_week: u16, w_day: u16, w_hour: u16, w_minute: u16, w_second: u16, w_milliseconds: u16 }
+    #[link(name = "kernel32")]
+    extern "system" { fn GetLocalTime(lpSystemTime: *mut SystemTime); }
+    let mut st = SystemTime { w_year: 0, w_month: 0, w_day_of_week: 0, w_day: 0, w_hour: 0, w_minute: 0, w_second: 0, w_milliseconds: 0 };
+    unsafe { GetLocalTime(&mut st); }
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", st.w_year, st.w_month, st.w_day, st.w_hour, st.w_minute, st.w_second)
+}
+#[cfg(not(windows))]
+pub fn local_iso_now() -> String { String::new() }
+
+/// Контур 7 rc7: строковая идентичность autorun-строки crate (row = [hive, sub, name, command/value]):
+/// `location = "{hive}\{sub}"` (как python entry["location"]), формат `"{location}|{name}|{command}"` (python baseline = str(dict)
+/// с path/signer/motw — НЕ 1:1 помечено честно; crate↔crate baseline стабилен).
+pub fn autorun_identity(row: &[String]) -> String {
+    let get = |i: usize| row.get(i).map(|s| s.trim()).unwrap_or("");
+    format!("{}\\{}|{}|{}", get(0), get(1), get(2), get(3))
+}
+
+/// Контур 7 rc7: python baseline_write snap = sorted({str(a).strip() for a in autoruns if str(a).strip()}).
+pub fn baseline_snapshot_autoruns(report: &ScanReport) -> Vec<String> {
+    let mut v: Vec<String> = report.autoruns.iter().map(|row| autorun_identity(row)).filter(|s| !s.trim().is_empty()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+#[derive(serde::Serialize)]
+struct BaselineSnap<'a> {
+    at: &'a str,
+    mode: &'a str,
+    admin: bool,
+    autoruns: Vec<String>,
+    fim: &'a [FimFinding],
+}
+
+/// Контур 7 rc7: python baseline_write 590-609 1:1 — атомарный tmp (`.baseline_*.tmp` в dir назначения) + rename;
+/// {at: started local iso, mode, admin, autoruns, fim}; ошибка возвращается честно (caller не роняет скан как python log).
+pub fn baseline_write(out_path: &Path, report: &ScanReport, at: &str) -> std::io::Result<()> {
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; }
+    }
+    let snap = BaselineSnap {
+        at,
+        mode: &report.mode,
+        admin: report.admin,
+        autoruns: baseline_snapshot_autoruns(report),
+        fim: &report.fim,
+    };
+    let text = serde_json::to_string_pretty(&snap)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let dir = out_path.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let tmp = dir.join(format!(".baseline_{}_{}.tmp", std::process::id(), nanos));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.flush()?;
+        std::fs::rename(&tmp, out_path)?;
+        Ok(())
+    })();
+    if res.is_err() { let _ = std::fs::remove_file(&tmp); }
+    res
+}
+
+/// Контур 7 rc7: python Scan._baseline_diff(prev_path) 549-588 1:1 → (baseline_diff Value, notes в python-порядке).
+/// has_baseline = prev_path.is_file() (даже если JSON битый → prev пустой, has true как python); prev читается utf-8-sig (BOM strip).
+/// autoruns: cur_l по lower (last wins), sorted keys; added/removed кэп 10; FIM по lower path: added/removed/changed_hash кэп 8;
+/// changed_hash только при непустом текущем sha256 и отличии от prev; заметки [baseline]/[fim] 1:1 python строки (включая «ещё: N»).
+pub fn baseline_diff_report(prev_path: &Path, current_autoruns: &[String], current_fim: &[FimFinding]) -> (serde_json::Value, Vec<String>) {
+    let has = prev_path.is_file();
+    let mut prev_v: serde_json::Value = serde_json::json!({"autoruns": [], "fim": []});
+    if has {
+        if let Ok(raw) = std::fs::read_to_string(prev_path) {
+            let raw = raw.trim_start_matches('\u{feff}');
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+                if v.is_object() { prev_v = v; }
+            }
+        }
+    }
+    let mut prev_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(arr) = prev_v.get("autoruns").and_then(|v| v.as_array()) {
+        for a in arr {
+            let s = match a { serde_json::Value::String(s) => s.clone(), other => other.to_string() };
+            let t = s.trim().to_lowercase();
+            if !t.is_empty() { prev_set.insert(t); }
+        }
+    }
+    let cur_set: Vec<String> = current_autoruns.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let mut cur_l: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for a in &cur_set { cur_l.insert(a.to_lowercase(), a.clone()); }
+    let cur_lower: std::collections::BTreeSet<String> = cur_set.iter().map(|s| s.to_lowercase()).collect();
+    let added_all: Vec<String> = cur_l.iter().filter(|(k, _)| !prev_set.contains(*k)).map(|(_, v)| v.clone()).collect();
+    let removed_all: Vec<String> = prev_set.iter().filter(|k| !cur_lower.contains(*k)).cloned().collect();
+
+    let fim_val = |f: &FimFinding| serde_json::json!({
+        "path": f.path, "present": f.present, "sha256": f.sha256, "size": f.size, "admin_readable": f.admin_readable
+    });
+    let mut prev_fim: std::collections::BTreeMap<String, serde_json::Value> = std::collections::BTreeMap::new();
+    if let Some(arr) = prev_v.get("fim").and_then(|v| v.as_array()) {
+        for f in arr {
+            if let Some(obj) = f.as_object() {
+                let p = obj.get("path").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                prev_fim.insert(p, f.clone());
+            }
+        }
+    }
+    let mut cur_fim: std::collections::BTreeMap<String, serde_json::Value> = std::collections::BTreeMap::new();
+    for f in current_fim { cur_fim.insert(f.path.to_lowercase(), fim_val(f)); }
+    let sha_of = |v: &serde_json::Value| -> String { v.get("sha256").and_then(|s| s.as_str()).unwrap_or("").to_string() };
+    let fim_add_all: Vec<serde_json::Value> = cur_fim.iter().filter(|(k, _)| !k.is_empty() && !prev_fim.contains_key(*k)).map(|(_, v)| v.clone()).collect();
+    let fim_rem_all: Vec<serde_json::Value> = prev_fim.iter().filter(|(k, _)| !k.is_empty() && !cur_fim.contains_key(*k)).map(|(_, v)| v.clone()).collect();
+    let fim_chg_all: Vec<serde_json::Value> = cur_fim.iter().filter(|(k, v)| {
+        !k.is_empty() && prev_fim.contains_key(*k) && !sha_of(v).is_empty() && sha_of(&prev_fim[*k]) != sha_of(v)
+    }).map(|(_, v)| v.clone()).collect();
+
+    let added: Vec<String> = added_all.iter().take(10).cloned().collect();
+    let removed: Vec<String> = removed_all.iter().take(10).cloned().collect();
+    let fim_add: Vec<serde_json::Value> = fim_add_all.iter().take(8).cloned().collect();
+    let fim_rem: Vec<serde_json::Value> = fim_rem_all.iter().take(8).cloned().collect();
+    let fim_chg: Vec<serde_json::Value> = fim_chg_all.iter().take(8).cloned().collect();
+
+    let mut notes: Vec<String> = Vec::new();
+    for a in &added { notes.push(format!("[baseline] новая запись автозагрузки: {a}")); }
+    if added_all.len() > 10 { notes.push(format!("[baseline] новых записей автозагрузки ещё: {}", added_all.len() - 10)); }
+    if !removed_all.is_empty() { notes.push(format!("[baseline] больше не автозагрузка: {} записей (первая: {})", removed_all.len(), removed_all[0])); }
+    for v in &fim_add {
+        let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+        let present = if v.get("present").and_then(|x| x.as_bool()).unwrap_or(false) { "True" } else { "False" };
+        notes.push(format!("[fim] появился защищённый путь: {path} (present={present})"));
+    }
+    for v in &fim_rem {
+        let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+        let present_txt = match prev_fim.get(&path.to_lowercase()).and_then(|pv| pv.get("present")) {
+            Some(serde_json::Value::Bool(true)) => "True".to_string(),
+            Some(serde_json::Value::Bool(false)) => "False".to_string(),
+            Some(serde_json::Value::Null) | None => "None".to_string(),
+            Some(other) => other.to_string(),
+        };
+        notes.push(format!("[fim] пропал защищённый путь: {path} (был present={present_txt})"));
+    }
+    for v in &fim_chg {
+        let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+        let prev_sha = prev_fim.get(&path.to_lowercase()).map(sha_of).unwrap_or_default();
+        let cur_sha = sha_of(v);
+        let short = |s: &str| s.chars().take(12).collect::<String>();
+        notes.push(format!("[fim] изменён хэш защищённого пути: {path} ({}…→{}…)", short(&prev_sha), short(&cur_sha)));
+    }
+    if fim_add_all.len() > 8 { notes.push(format!("[fim] появившихся защищённых путей ещё: {}", fim_add_all.len() - 8)); }
+    if fim_rem_all.len() > 8 { notes.push(format!("[fim] пропавших защищённых путей ещё: {}", fim_rem_all.len() - 8)); }
+    if fim_chg_all.len() > 8 { notes.push(format!("[fim] изменённых хэшей защищённых путей ещё: {}", fim_chg_all.len() - 8)); }
+
+    (serde_json::json!({
+        "has_baseline": has,
+        "added": added,
+        "removed": removed,
+        "fim": {"added": fim_add, "removed": fim_rem, "changed_hash": fim_chg}
+    }), notes)
+}
+
+pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, probe_signatures: bool, yara_rule_text: Option<String>, baseline_prev: Option<String>, baseline_out: Option<String>) -> ScanReport {
     // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc)
     // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature, фаза подписи реальность; VT/OpenTIP внешние python run() граница)
     // + контур 5 rc5: yara_rule_text Some → per-pid yara-x строки report.processes[3] yara_csv (memory_region_yara A4b rc0, правило ТЕКСТ-источник --yara-rule/sibling/env STONEWALL_YARA_RULE_PATH;
@@ -1469,6 +1642,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
     //   + измеренная duration_s + admin IsUserAnAdmin) → html Базы/Покрытие/Группы/baseline presence-driven секции рендерятся реально.
     //   ТОЛЬКО под if full → default/paths/fast/paths_only путь (full=false) остаётся байт-стабилен (harness gold не задет rc6).
     let t0 = std::time::Instant::now();
+    let started_iso = local_iso_now();
     let mut report = scan_report(data_dir, paths, fast, paths_only, increment, probe_signatures);
     report.mode = if full { "full".to_string() } else { report.mode };
     // Контур 3 rc3: full path реальные started_at/data_dir (python sc.started/Папка данных) — presence-driven html секции rc3;
@@ -1584,6 +1758,41 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
             hash_n, rules_n, updated, files_scanned, cov_verdict,
             match yara_mem { Some((r, b, h)) => format!("per-pid rc5 regions={} bytes={} hits={}", r, b, h), None => "не смотрели".to_string() },
             groups_n, report.admin
+        ));
+        // Контур 7 rc7: baseline diff + snapshot на full-пути (python run() 1724-1728: fim_snapshot → при args.baseline _baseline_diff(prev) →
+        // baseline_write(DATA_DIR/baseline.json) каждый run). baseline_prev None → как python args.baseline None (baseline_diff default false rc6
+        // сохраняется, только snapshot); Some("<data>/baseline.json") → data_dir/baseline.json (python const); Some(path) → явный файл.
+        // baseline_write всегда на full (out override baseline_out для evidence tmp; default data_dir/baseline.json как python).
+        // default/paths/fast путь full=false НЕ пишет baseline и НЕ трогает JSON (harness gold байт-стабилен rc7; python quick-snapshot
+        // на crate non-full пути НЕ переехал — честно помечено границей).
+        let prev_resolved: Option<PathBuf> = baseline_prev.as_deref().map(|p| {
+            if p == "<data>/baseline.json" { data_dir.join("baseline.json") } else { PathBuf::from(p) }
+        });
+        if let Some(prev_path) = prev_resolved {
+            let cur_autoruns: Vec<String> = report.autoruns.iter().map(|row| autorun_identity(row)).collect();
+            let (diff, diff_notes) = baseline_diff_report(&prev_path, &cur_autoruns, &report.fim);
+            report.baseline_diff = Some(diff);
+            report.notes.extend(diff_notes);
+        }
+        let out_path = baseline_out.as_deref().filter(|s| !s.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("baseline.json"));
+        let write_res = baseline_write(&out_path, &report, &started_iso);
+        match &write_res {
+            Ok(()) => report.notes.push(format!("[crate A-оркестр rc7] baseline snapshot: {} (python baseline_write форма at/mode/admin/autoruns/fim, atomic tmp+rename; autoruns identity crate 'hive\\sub|name|command' — python str(dict) path/signer/motw НЕ 1:1 помечено; FIM rows 1:1)", out_path.display())),
+            Err(e) => report.notes.push(format!("[crate A-оркестр rc7] baseline snapshot ERROR: {e} (честно не роняю скан как python log; baseline.json не записан)")),
+        }
+        let bd = report.baseline_diff.as_ref();
+        let bd_has = bd.and_then(|b| b.get("has_baseline")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let bd_added = bd.and_then(|b| b.get("added")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_removed = bd.and_then(|b| b.get("removed")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_fim = bd.and_then(|b| b.get("fim"));
+        let bd_fa = bd_fim.and_then(|b| b.get("added")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_fr = bd_fim.and_then(|b| b.get("removed")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_fc = bd_fim.and_then(|b| b.get("changed_hash")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        report.notes.push(format!(
+            "[crate A-оркестр rc7] baseline: prev={} has_baseline={} added={} removed={} fim_added={} fim_removed={} fim_changed_hash={} snapshot_out={} written={} at={} (diff python _baseline_diff 1:1 для FIM/строк; autoruns identity crate row — python baseline str(dict) cross-engine churn помечено честно; snapshot пишется full-путём всегда как python run())",
+            baseline_prev.as_deref().unwrap_or("none(как python args.baseline=None)"),
+            bd_has, bd_added, bd_removed, bd_fa, bd_fr, bd_fc, out_path.display(), write_res.is_ok(), started_iso
         ));
     }
     // Контур 4 rc4: signature probe per-file когда probe_signatures (фаза подписи reality из crate; VT/OpenTIP внешние python run() граница — заглушка честно пусто rc4).

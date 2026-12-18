@@ -18,6 +18,8 @@ fn main() {
     let mut write_html: Option<String> = None;
     let mut fim_baseline_out: Option<String> = None;
     let mut fim_diff: Option<String> = None;
+    let mut baseline: Option<String> = None;
+    let mut baseline_out: Option<String> = None;
     let mut probe_signatures = false;
     let mut vt_opentip_sha: Option<String> = None;
     let mut vt_opentip_phase: Option<String> = None;
@@ -27,7 +29,7 @@ fn main() {
     let mut paths_only = false;
     let mut increment = false;
     let mut collect_root: Option<String> = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--data-dir" => data_arg = args.next(),
@@ -40,6 +42,12 @@ fn main() {
             "--write-html" => { write_html = args.next(); }
             "--fim-baseline-out" => { fim_baseline_out = args.next(); }
             "--fim-diff" => { fim_diff = args.next(); }
+            "--baseline" => {
+                // Контур 7 rc7: python --baseline nargs='?' const="<data>/baseline.json" default=None 1:1.
+                let has_val = args.peek().map(|s| !s.starts_with("--")).unwrap_or(false);
+                baseline = if has_val { args.next() } else { Some("<data>/baseline.json".to_string()) };
+            }
+            "--baseline-out" => { baseline_out = args.next(); }
             "--probe-signatures" => probe_signatures = true,
             "--vt-opentip-sha" => { vt_opentip_sha = args.next(); }
             "--vt-opentip-phase" => { vt_opentip_phase = args.next(); }
@@ -188,7 +196,8 @@ fn main() {
             Some(std::fs::read_to_string(rp).unwrap_or_default())
         } else { None };
         let probe_sigs = std::env::args().any(|a| a == "--probe-signatures");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, probe_sigs, yara_rule_text.clone());
+        // Контур 7 rc7: baseline prev/out (--baseline [path] как python; --baseline-out tmp override — default data_dir/baseline.json).
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone());
         let yara_hits: usize = report.processes.iter().filter(|r| r.len() > 3 && !r[3].is_empty()).count();
         let sc_hash = report.stats.get("hashdb").and_then(|v| v.as_u64()).unwrap_or(0);
         let sc_rules = report.stats.get("rules").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -199,12 +208,24 @@ fn main() {
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} yara_text={} yara_hits_rows={} rc6 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc5; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю); sc-counts rc6: hashdb={} rules={} coverage='{}' groups={} baseline={} duration='{}' admin={} (реальные счётчики/покрытие/группы full path — не артефакт; vt_checked=0 честно внешняя фаза)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, yara_hits, sc_hash, sc_rules, sc_cov, sc_groups, sc_baseline, sc_dur, report.admin);
+        // Контур 7 rc7: baseline diff evidence (python _baseline_diff 1:1 FIM/строки; autoruns identity crate row vs python str(dict) помечено).
+        let bd_ref = report.baseline_diff.as_ref();
+        let bd_has2 = bd_ref.and_then(|b| b.get("has_baseline")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let bd_a2 = bd_ref.and_then(|b| b.get("added")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_r2 = bd_ref.and_then(|b| b.get("removed")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_f2 = bd_ref.and_then(|b| b.get("fim"));
+        let bd_fa2 = bd_f2.and_then(|b| b.get("added")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_fr2 = bd_f2.and_then(|b| b.get("removed")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_fc2 = bd_f2.and_then(|b| b.get("changed_hash")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let bd_out2 = baseline_out.clone().unwrap_or_else(|| dir.join("baseline.json").display().to_string());
+        let bd_written2 = std::path::Path::new(&bd_out2).is_file();
+        println!("[orchestrate-full rc7] baseline prev={:?} has_baseline={} added={} removed={} fim_added={} fim_removed={} fim_changed_hash={} out={} written={} rc7 (diff python _baseline_diff 1:1 FIM/строки + snapshot атомарно tmp+rename python baseline_write форма at/mode/admin/autoruns/fim; autoruns identity crate 'hive\\sub|name|command' — python baseline str(dict) НЕ 1:1 помечено честно; baseline snapshot пишется full-путём всегда как python run(), default data_dir/baseline.json)", baseline.as_deref(), bd_has2, bd_a2, bd_r2, bd_fa2, bd_fr2, bd_fc2, bd_out2, bd_written2);
         if let Some(out) = write_html.as_deref() {
             if let Err(e) = stonewall_core::write_report(&report, std::path::Path::new(out)) {
                 eprintln!("[orchestrate-full] html not written: {e}");
             } else {
                 let html = stonewall_core::render_html(&report);
-                println!("[orchestrate-full html] {} bytes -> {} rc6", html.len(), out);
+                println!("[orchestrate-full html] {} bytes -> {}", html.len(), out);
             }
         }
         return;
@@ -213,7 +234,7 @@ fn main() {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, None);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, None, None, None);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         if autoruns_all {
