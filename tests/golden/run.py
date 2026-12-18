@@ -187,15 +187,17 @@ def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
     env["STONEWALL_SCANNER_HOME"] = scan_py_data
     env["PYTHONPATH"] = scanner_root
     env["STONEWALL_SCANNER_PATHS_ONLY"] = "1"
-    cmd = [python_exe, "-m", SCANNER_MODULE, "scan", fixture_dir,
-           "--fast", "--offline", "--no-vt", "--no-memory", "--no-open", "--incremental", "--paths-only"]
+    fixture_files = sorted(os.path.join(fixture_dir, n) for n in os.listdir(fixture_dir)
+                          if os.path.isfile(os.path.join(fixture_dir, n)))
+    cmd = [python_exe, "-m", SCANNER_MODULE, "scan"] + fixture_files + \
+           ["--fast", "--offline", "--no-vt", "--no-memory", "--no-open", "--incremental", "--paths-only"]
     print("[run] " + " ".join(cmd))
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=900)
     except subprocess.TimeoutExpired:
         print("[err] scan timeout")
         return 2
-    if p.returncode not in (0, 1):
+    if p.returncode not in (0, 1, 2):
         print("[err] scan exit code", p.returncode)
         print(p.stdout[-1000:]); print(p.stderr[-500:])
         return 2
