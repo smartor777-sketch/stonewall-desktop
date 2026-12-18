@@ -216,12 +216,14 @@ fn main() {
         let memory_yara = std::env::args().any(|a| a == "--memory-yara");
         // A-оркестр rc9: модули процесса/причины памяти под --memory-yara (python --memory-yara default-off; crate per-pid источник rc5 + modules rc9, автоматический scan_memory не переехал — помечено rc9).
         let archive_skip = std::env::args().any(|a| a == "--archive-skip");
+    let vt_online = std::env::args().any(|a| a == "--vt-online");
+    let opentip_online = std::env::args().any(|a| a == "--opentip-online");
         // rc13 evidence-only multi-root: `--scan-roots C:\tmp,D:\x` (существующие dirs через запятую; exist-овой фильтр инвертирован как python scan_roots dedup exist) — ограничивает корень full-run для bounded evidence (полный диск python-equiv semantics тот же, perf граница rc13 честно).
         let roots_override: Option<Vec<std::path::PathBuf>> = if let Some(arg) = std::env::args().skip_while(|a| a != "--scan-roots").skip(1).next() {
             let v: Vec<std::path::PathBuf> = arg.split(',').filter_map(|s| { let p = std::path::PathBuf::from(s.trim()); if !p.as_os_str().is_empty() && p.exists() && p.is_dir() { Some(p) } else { None } }).collect();
             if v.is_empty() { None } else { Some(v) }
         } else { None };
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, memory_yara, archive_skip, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone(), roots_override.as_deref());
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, memory_yara, archive_skip, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone(), roots_override.as_deref(), vt_online, opentip_online);
         let yara_hits: usize = report.processes_all.iter().filter(|p| !p.yara.is_empty()).count();
         let mod_rows: usize = report.processes_all.iter().filter(|p| !p.modules.is_empty()).count();
         let mod_total: usize = report.processes_all.iter().map(|p| p.modules.len()).sum();
@@ -260,7 +262,7 @@ fn main() {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, false, false, None, None, None, None);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, false, false, None, None, None, None, false, false);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         if autoruns_all {

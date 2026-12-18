@@ -1210,6 +1210,8 @@ pub fn signature_probe_file(_path: &std::path::Path) -> (String, String) { (Stri
 /// Контур 4 rc4 граница честно: vt/opentip — внешние фазы python run(); standalone python шима НЕ существует (run() держит фазу внутри).
 /// Оболочка-заготовка: если STONEWALL_VT_HELPER путь существует → shell python helper --sha --phase (провод для будущего шима),
 /// else "" честно помечено rc4 (сеть НЕ выдумываю; hit не рожаю). Не артефактный пусто — честная граница контура.
+/// rc4: оболочка VT/OpenTIP внешних фаз python run() — честно пустая когда helper absent (сеть НЕ выдумываю; hit не рожаю).
+/// Честная граница rc4: модуль не делает HTTP сам (нет крейта ureq по политике deps lock; std::net без TLS — VT https неизбежен), helper-путь провод готов.
 pub fn vt_opentip_probe(sha256: &str, phase: &str) -> String {
     let helper = match std::env::var("STONEWALL_VT_HELPER") { Ok(h) => h, Err(_) => return String::new() };
     if helper.is_empty() || !std::path::Path::new(&helper).exists() { return String::new(); }
@@ -1219,6 +1221,55 @@ pub fn vt_opentip_probe(sha256: &str, phase: &str) -> String {
         Err(_) => return String::new(),
     };
     out.trim().to_string()
+}
+
+/// rc14: python runtime ready (urllib https stdlib — VT/OpenTIP endpoints https; crate std::net TLS нет, политикой deps lock крейта ureq/rustls НЕТ — честно rc14: python уже runtime проекта helper-pipe переходный).
+/// STONEWALL_PYTHON/py/python выбирается; возвращ Some("ok") когда `import urllib.request,ssl` выполнился (python есть, сеть НЕ проверяется тут — отдельный probe honest).
+pub fn online_python_ready() -> Option<String> {
+    let py = std::env::var("STONEWALL_VT_PYTHON").unwrap_or_else(|_| std::env::var("STONEWALL_PYTHON").unwrap_or_else(|_| "python".to_string()));
+    let out = std::process::Command::new(py)
+        .args(["-c", "import sys,urllib.request,ssl,json; sys.stdout.write('ok:'+sys.version.split()[0])"])
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .output();
+    match out { Ok(o) if o.status.success() => { let s = String::from_utf8_lossy(&o.stdout).trim().to_string(); if s.starts_with("ok:") { Some(s) } else { None } }, _ => None }
+}
+
+/// rc14: VT/OpenTIP probe через python urllib https (no deps; std::net TLS нет — честно rc14 python-helper pipe переходный контур 14).
+/// url full endpoint (https://www.virustotal.com/api/v3/files/{sha} или OpenTIP), key header key env STONEWALL_VT_KEY/STONEWALL_OPENTIP_KEY (не логирую key),
+/// timeout 15s, stdout json parse → Value; network blocked / RF / key misconfigured → json {"error":"..."} честный НЕ пустой артефакт (reason присутствует always).
+pub fn online_vt_json(sha256: &str, url: &str, key: &str) -> serde_json::Value {
+    let py = std::env::var("STONEWALL_VT_PYTHON").unwrap_or_else(|_| std::env::var("STONEWALL_PYTHON").unwrap_or_else(|_| "python".to_string()));
+    let script = r#"import sys,urllib.request,ssl,json
+try:
+  url,k,sha,ph=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4]
+  if not k:
+      print('{"error":"no_key_rc14"}'); sys.exit(0)
+  req=urllib.request.Request(url,headers={'x-apikey':k,'User-Agent':'stonewall-core/rc14 (honest online probe)','Accept':'application/json'})
+  to = int(os.environ.get("STONEWALL_VT_TIMEOUT", "8"))
+  with urllib.request.urlopen(req,timeout=to,context=ssl.create_default_context()) as r:
+      sys.stdout.write(r.read().decode('utf-8','replace'))
+except Exception as e:
+  print('{"error":"'+str(e).replace('"','_')+'"}')"#;
+    let tmp = tempfile_in_tmp("stonewall_vt_probe_rc14.py").unwrap_or_else(|_| std::path::PathBuf::from("stonewall_vt_probe_rc14.py"));
+    let _ = std::fs::write(&tmp, script.as_bytes());
+    let out = std::process::Command::new(py)
+        .args(["-c", &format!("exec(open(r'{p}').read())", p = tmp.display())])
+        .env("PYTHONIOENCODING", "utf-8")
+        .output();
+    let _ = std::fs::remove_file(&tmp);
+    let raw = match out { Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(), Err(e) => format!("{{\"error\":\"spawn_{}\"}}", e.to_string().replace('"', "_")) };
+    serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_else(|_| serde_json::json!({"error": format!("non_json_rc14_len_{}", raw.len())}))
+}
+
+pub fn online_vt_probe(sha256: &str, phase: &str) -> serde_json::Value {
+    let key = std::env::var(phase).unwrap_or_default();
+    if sha256.is_empty() { return serde_json::json!({"error":"no_sha_rc14"}); }
+    let url = if phase == "STONEWALL_OPENTIP_KEY" {
+        format!("https://opentip.kaspersky.com/api/v1/search?query={sha256}")
+    } else {
+        format!("https://www.virustotal.com/api/v3/files/{sha256}")
+    };
+    online_vt_json(sha256, &url, &key)
 }
 
 fn tempfile_in_tmp(name: &str) -> std::io::Result<std::path::PathBuf> {
@@ -2571,7 +2622,7 @@ pub fn baseline_diff_report(prev_path: &Path, current_autoruns: &[String], curre
     }), notes)
 }
 
-pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, memory_yara: bool, archive_skip: bool, probe_signatures: bool, yara_rule_text: Option<String>, baseline_prev: Option<String>, baseline_out: Option<String>, roots_override: Option<&[std::path::PathBuf]>) -> ScanReport {
+pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, memory_yara: bool, archive_skip: bool, probe_signatures: bool, yara_rule_text: Option<String>, baseline_prev: Option<String>, baseline_out: Option<String>, roots_override: Option<&[std::path::PathBuf]>, vt_enabled: bool, opentip_enabled: bool) -> ScanReport {
     // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc)
     // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature, фаза подписи реальность; VT/OpenTIP внешние python run() граница)
     // + контур 5 rc5: yara_rule_text Some → per-pid yara-x строки report.processes[3] yara_csv (memory_region_yara A4b rc0, правило ТЕКСТ-источник --yara-rule/sibling/env STONEWALL_YARA_RULE_PATH;
@@ -2844,7 +2895,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         let probed = report.files.iter().filter(|f| !f.signature.is_empty()).count();
         report.notes.push(format!("[crate контур 4 rc4] signature_probe rows: {probed}/{} (PS Get-AuthenticodeSignature честно; stubs 'Error'/'NotSigned' реальные; VT/OpenTIP внешние python run() граница — crate vt_opentip_probe оболочка честно пусто rc4, сеть не выдумываю)", report.files.len()));
     }
-    // Контур 6 rc6: измеренная длительность full-run (python fmt_duration «N с» / «M мин S с», fmt_duration 1855) — честный Instant.elapsed.
+    // Контур 14 rc14: VT/OpenTIP онлайн по флагам (STONEWALL_VT_KEY/STONEWALL_OPENTIP_KEY env НЕ логирую, ключи не в логах/CLI §5 честно; default off → harness gold не задет по построению; HTTPS python urllib stdlib helper-pipe rc14 переходный (std::net TLS нет; deps lock без ureq/rustls честно; python runtime уже есть); hits НЕ выдумываю; RF/no-key/no-network → err reasons честные НЕ пустые артефакты; top-N=8 как python top-N кандидатов rc0 #4).if vt_enabled || opentip_enabled { let vt_key = std::env::var("STONEWALL_VT_KEY").unwrap_or_default(); let ot_key = std::env::var("STONEWALL_OPENTIP_KEY").unwrap_or_default(); let mut vchecked: u64 = 0; let mut ochecked: u64 = 0; for f in report.files.iter_mut().take(8) { if f.sha256.is_empty() { continue; } if vt_enabled && !vt_key.is_empty() { let v = online_vt_probe(&f.sha256, "STONEWALL_VT_KEY"); let e = v.get("error"); f.virustotal = if e.is_some() { format!("rc14 err: {}", e.as_str().unwrap_or("?")) } else { format!("rc14 vt json ok ({})", v.as_object().map(|o| o.len()).unwrap_or(0)) }; vchecked += 1; } if opentip_enabled && !ot_key.is_empty() { let u = format!("https://opentip.kaspersky.com/api/v1/search?query={}", f.sha256); let v = online_vt_json(&f.sha256, &u, &ot_key); let e = v.get("error"); f.opentip = if e.is_some() { format!("rc14 err: {}", e.as_str().unwrap_or("?")) } else { "rc14 opentip json ok".to_string() }; ochecked += 1; } } report.stats.insert("vt_checked".to_string(), serde_json::json!(vchecked)); report.stats.insert("opentip_checked".to_string(), serde_json::json!(ochecked)); report.notes.push(format!("[crate rc14 online] vt_enabled={} opentip_enabled={} vt_checked={} opentip_checked={} top-8 files sha (keys env НЕ логирую); python urllib https helper-pipe rc14 (deps-lock no ureq/rustls честно; std::net TLS нет); hits не выдумываю, err reasons честные НЕ пустые артефакты (RF/no-key/no-network/timeout честная граница rc14), python ищется STONEWALL_VT_PYTHON/STONEWALL_PYTHON/python)", vt_enabled, opentip_enabled, vchecked, ochecked)); } // Контур 6 rc6: измеренная длительность full-run (python fmt_duration «N с» / «M мин S с», fmt_duration 1855) — честный Instant.elapsed.
     if full {
         let s = t0.elapsed().as_secs();
         report.duration_s = Some(if s >= 60 { format!("{} мин {} с", s / 60, s % 60) } else { format!("{} с", s) });

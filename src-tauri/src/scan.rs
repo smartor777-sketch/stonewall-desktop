@@ -223,7 +223,7 @@ fn scan_blocking(
             // Контур 5 rc5 desktop full-run: yara text-источник (UI yara_rule_path или env STONEWALL_YARA_RULE_PATH) → per-pid yara-x rows json/html rc5;
             // None → name-only fill rc1 parity preserved desktop full path rc5 байт-стабилен.
             let yara_owned: Option<String> = options.yara_rule_path.clone().or_else(|| std::env::var("STONEWALL_YARA_RULE_PATH").ok().filter(|s| !s.is_empty()));
-            let report = stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, autoruns_all, options.full, options.memory_yara, options.archive_skip, probe_sigs, yara_owned, options.baseline.clone(), None, None);
+            let report = stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, autoruns_all, options.full, options.memory_yara, options.archive_skip, probe_sigs, yara_owned, options.baseline.clone(), None, None, options.vt_enabled, options.opentip_enabled);
             let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
             let reports_dir = data_dir.join("reports");
             let _ = std::fs::create_dir_all(&reports_dir);
