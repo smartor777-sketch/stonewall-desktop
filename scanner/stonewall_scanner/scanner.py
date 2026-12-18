@@ -474,6 +474,7 @@ class Scanner:
         self.procs = []
         self.autoruns = []
         self.notes = []
+        self.baseline_diff = {"has_baseline": False, "added": [], "removed": []}
         self.stats = {"files_scanned": 0, "files_errors": 0, "files_cached": 0,
                       "dirs_scanned": 0, "dirs_skipped": 0,
                       "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0}
@@ -491,6 +492,48 @@ class Scanner:
         self.imphash_db = imphash_db.ImphashDB(os.path.join(common.DATA_DIR, imphash_db.FILE_NAME))
 
     # -- служебное ----------------------------------------------------------
+
+    def _baseline_diff(self, prev_path):
+        prev = {"autoruns": []}
+        try:
+            if prev_path and os.path.isfile(prev_path):
+                with open(prev_path, encoding="utf-8") as f:
+                    prev = json.load(f)
+        except Exception:
+            prev = {"autoruns": []}
+        prev_set = {str(a).strip().lower() for a in (prev.get("autoruns") or [])}
+        cur_set = [str(a).strip() for a in self.autoruns if str(a).strip()]
+        cur_l = {a.lower(): a for a in cur_set}
+        added = [cur_l[a] for a in sorted(cur_l) if a not in prev_set]
+        removed = [a for a in sorted(prev_set) if a not in {c.lower(): c for c in cur_set}]
+        self.baseline_diff = {"has_baseline": bool(prev_path and os.path.isfile(prev_path)),
+                              "added": added, "removed": removed}
+        for a in added[:10]:
+            self.note(f"[baseline] новая запись автозагрузки: {a}")
+        if len(added) > 10:
+            self.note(f"[baseline] новых записей автозагрузки ещё: {len(added) - 10}")
+        if removed:
+            self.note(f"[baseline] больше не автозагрузка: {len(removed)} записей (первая: {removed[0]})")
+
+    def baseline_write(self, next_path):
+        snap = {"at": self.started.isoformat(timespec="seconds"), "mode": "full" if self.args.full else "quick",
+                "admin": self.admin, "autoruns": sorted({str(a).strip() for a in self.autoruns if str(a).strip()})}
+        tmp = None
+        try:
+            if not next_path:
+                return
+            os.makedirs(os.path.dirname(next_path) or ".", exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(next_path) or ".", prefix=".baseline_", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(snap, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, next_path)
+        except Exception as e:
+            log(f"[i] baseline snapshot: {e}")
+            try:
+                if tmp and os.path.isfile(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
 
     def note(self, text):
         if text not in self.notes:
@@ -1346,6 +1389,10 @@ class Scanner:
             self.kaspersky_opentip()
         if self.cache is not None:
             self.cache.save()
+        if getattr(self.args, "baseline", None) is not None:
+            prev = self.args.baseline if self.args.baseline != "<data>/baseline.json" else os.path.join(common.DATA_DIR, "baseline.json")
+            self._baseline_diff(prev)
+        self.baseline_write(os.path.join(common.DATA_DIR, "baseline.json"))
         return self.write_report()
 
     def findings(self):
@@ -1397,6 +1444,7 @@ class Scanner:
                            "parent": p.parent_name, "score": p.score, "reasons": p.reasons,
                            "remotes": p.remotes, "yara": p.yara} for p in procs],
             "autoruns": self.autoruns,
+            "baseline_diff": self.baseline_diff,
         }
 
 
@@ -1567,6 +1615,10 @@ def render_html(sc, files, procs):
                  f"<div class='tile'><b>{sc.stats['files_scanned']}</b>файлов проверено</div>"
                  f"<div class='tile'><b>{len(sc.procs)}</b>процессов</div>"
                  f"<div class='tile'><b>{len(sc.autoruns)}</b>записей автозагрузки</div></div>")
+    if sc.baseline_diff.get("has_baseline"):
+        parts.append(f"<div class='muted'>Базовая дельта автозагрузки: новых записей — <b>{len(sc.baseline_diff.get('added') or [])}</b>"
+                     f", больше не автозагрузка — <b>{len(sc.baseline_diff.get('removed') or [])}</b>"
+                     " (новая persistence — это WARN-заметка, оценка по правилам остаётся).</div>")
     n_hashes = f"{len(sc.hashdb) if sc.hashdb else 0:,}".replace(",", " ")
     parts.append(f"<div class='muted'>Базы: хешей — {n_hashes}, правил YARA — {sc.rules_count}"
                  + (f", обновлены {esc(db.get('updated'))}" if db.get("updated") else "")
@@ -1659,6 +1711,8 @@ def add_arguments(ap):
                     help="проверить только память процессов — самый быстрый режим (без файлов и автозагрузки)")
     ap.add_argument("--paths-only", action="store_true",
                     help="проверять только указанные пути (не добавлять быстрые/полные корни)")
+    ap.add_argument("--baseline", nargs="?", const="<data>/baseline.json", default=None, metavar="ФАЙЛ",
+                    help="дельта автозагрузки против снимка baseline.json (WARN новые persistence); без пути — <папка данных>/baseline.json. Снимок пишется каждый запуск.")
     ap.add_argument("--engine-bases", choices=["py", "rust"], default="py",
                     help="движок баз/скана: py — python-зонд (по умолчанию), rust — stonewall-core бинарь")
     ap.add_argument("--incremental", action="store_true",
