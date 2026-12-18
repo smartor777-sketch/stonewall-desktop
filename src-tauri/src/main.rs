@@ -78,7 +78,7 @@ fn save_key(field: String, value: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn check_bases(engine: Option<String>) -> Result<setup::BasesAvailability, String> {
-    let engine_name = engine.unwrap_or_else(|| std::env::var("STONEWALL_BASES_ENGINE").unwrap_or_else(|_| "py".to_string()));
+    let engine_name = engine.unwrap_or_else(|| std::env::var("STONEWALL_BASES_ENGINE").unwrap_or_else(|_| "rust".to_string()));
     let data_dir = setup::data_dir();
 
     if engine_name == "rust" {

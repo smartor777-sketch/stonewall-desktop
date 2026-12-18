@@ -2078,8 +2078,8 @@ def add_arguments(ap):
                     help="YARA только по приватным RX/RWX регионам процессов (winmem.suspicious_regions; 16МБ/регион, 5с таймаут/регион, parallel ThreadPool; --no-memory → не смотрели; yara-python на этом слайсе, crate yara-x памяти — когда engine flips #5, честно)")
     ap.add_argument("--baseline", nargs="?", const="<data>/baseline.json", default=None, metavar="ФАЙЛ",
                     help="дельта автозагрузки против снимка baseline.json (WARN новые persistence); без пути — <папка данных>/baseline.json. Снимок пишется каждый запуск.")
-    ap.add_argument("--engine-bases", choices=["py", "rust"], default="py",
-                    help="движок баз/скана: py — python-зонд (по умолчанию), rust — stonewall-core бинарь")
+    ap.add_argument("--engine-bases", choices=["py", "rust"], default="rust",
+                    help="движок баз/скана: rust — stonewall-core бинарь (по умолчанию), py — python-зонд (fallback)")
     ap.add_argument("--incremental", action="store_true",
                     help="инкремент: пропускать неизменившиеся папки по индексу mtime/size (путь — данные скана)")
     ap.add_argument("--no-vt", action="store_true", help="не обращаться к VirusTotal")

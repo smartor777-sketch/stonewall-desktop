@@ -484,7 +484,7 @@ async function runScan(options) {
     return;
   }
   const engNode = document.getElementById("scanEngine");
-  const opts = Object.assign({ incremental: true, engineBases: (engNode && engNode.value) || "py" }, options || {});
+  const opts = Object.assign({ incremental: true, engineBases: (engNode && engNode.value) || "rust" }, options || {});
 
   stonewallLogLines = [];
   stonewallFindingsFilter = 'all';
