@@ -2485,7 +2485,10 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
     // НЕ collect_modules DLL пути → self.files (модули md only per-row processes_all[].modules rc9 → DLL→files rc10m честно помечено).
     let mut structured: Vec<ProcFinding> = Vec::new();
     if full {
-        structured = collect_processes_structured(memory_yara);
+        // rc10m: python collect_modules всегда регистрирует DLL→self.files в collect_processes (не только --memory-yara) →
+        // per-row modules и exe+module paths в report.files наполняются под full-run (desktop «Проверить всё» = python full-run);
+        // флаг --memory-yara (rc9) остаётся гейт per-pid yara-x и причин 40 rc9. Перф: full-run full ~350 pid Toolhelp — как платит python, честно помечено.
+        structured = collect_processes_structured(full);
     }
     let mut full_paths: Vec<String> = paths.to_vec();
     if full {
@@ -2499,14 +2502,26 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
     let mut report = scan_report(data_dir, &full_paths, fast, paths_only, increment, probe_signatures);
     // rc10 exe→files контесты 1:1 python self.file(pi.exe) contexts; дедуп by path.
     let mut proc_ctx: std::collections::HashMap<String, (String, u32)> = std::collections::HashMap::new();
+    let mut module_ctx: std::collections::HashMap<String, (String, u32)> = std::collections::HashMap::new();
     for p in &structured {
         if !p.exe.is_empty() {
             proc_ctx.entry(p.exe.clone()).or_insert_with(|| (p.name.clone(), p.pid));
+        }
+        for m in &p.modules {
+            if !m.is_empty() {
+                module_ctx.entry(m.clone()).or_insert_with(|| (p.name.clone(), p.pid));
+            }
         }
     }
     for f in &mut report.files {
         if let Some((name, pid)) = proc_ctx.get(&f.path) {
             let c = format!("Запущен как процесс {} (PID {})", name, pid);
+            if !f.contexts.iter().any(|x| x == &c) {
+                f.contexts.push(c);
+            }
+        }
+        if let Some((name, pid)) = module_ctx.get(&f.path) {
+            let c = format!("Загружена в процесс {} (PID {})", name, pid);
             if !f.contexts.iter().any(|x| x == &c) {
                 f.contexts.push(c);
             }
