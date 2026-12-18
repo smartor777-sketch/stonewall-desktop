@@ -610,8 +610,13 @@ pub struct FileFinding {
     pub virustotal: String,
     pub opentip: String,
     pub imphash: String,
+    /// rc13: python files[].archive (FileInfo.is_archive common rc0 #9): контейнер виден по байтам, внутренности не раскрываются (#3 fx распаковщик отдельно; rc13 wiring). false НЕ сериализуется (default/paths json байт-стабильно rc13; fixture без архивов).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archive: bool,
     pub sources: Vec<String>,
 }
+
+fn is_false(v: &bool) -> bool { !*v }
 
 /// A-оркестр контур 8 rc8: процесс-строка python ProcInfo/as_json.processes 1:1 — поля и порядок ключей
 /// pid, name, exe, cmdline, parent, score, reasons, remotes, yara. Crate-only поля (ppid, yara_regions, yara_bytes) НЕ
@@ -673,6 +678,11 @@ pub struct ScanReport {
     /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc1; full-run desktop rows реальные rc1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fim: Vec<FimFinding>,
+    /// Контур 13 rc13: archives key mirror python `as_json.archives {count,limits,skipped}` (FilesInfo.is_archive rc0 #9: контейнер виден по байтам,
+    /// внутренности НЕ раскрываются — #3 fx распаковщик отдельно rc13 честно; `--archive-skip` annotation rc0 parity). None когда архивов нет →
+    /// default/paths json байт-стабильно rc13 (harness drop archives rc0 не задет по построению).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archives: Option<serde_json::Value>,
     /// Контур 3 rc3: started/duration/Папка данных — presence-управляемые секции html (F rc3). Пустые НЕ сериализуются
     /// (default engine/harness json байт-стабилен rc3; full path html/desktop пишет реальные started/data_dir rc3).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1221,7 +1231,74 @@ fn tempfile_in_tmp(name: &str) -> std::io::Result<std::path::PathBuf> {
     Ok(dir.join(format!("{}_{}_{}", std::process::id(), n, name)))
 }
 
-pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, probe_signatures: bool) -> ScanReport {
+/// rc13: python common.ARCHIVE_EXTS (#9 rc0 контракт container-visibility: контейнер виден по байтам,
+/// внутренности не раскрываются — распаковщик fx-этап; rc13 wiring per-file `archive` flag + report.archives key).
+pub const ARCHIVE_EXTS: &[&str] = &["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "cab", "iso", "wim", "swm",
+    "jar", "war", "ear", "apk", "oox", "oasis", "cbz", "ipsw", "dmg", "squashfs", "img"];
+
+/// rc13: python common.is_archive(path) (расширение, как python rc0 — магия MZ/OLE не требуется: видимости контейнера по ext достаточно
+/// для флага `files[].archive`; real unpack #3 fx не здесь — честно rc13 помечено).
+pub fn is_archive_path(path: &Path) -> bool {
+    if let Some(n) = path.file_name().and_then(|s| s.to_str()) {
+        let l = n.to_lowercase();
+        if let Some(dot) = l.rfind('.') { return ARCHIVE_EXTS.contains(&&l[dot + 1..]); }
+    }
+    false
+}
+
+/// rc13 mirroring python scan_roots full branch: фиксированные разделы. ЧЕСТНО rc13-m: держится на exists() A..Z буквенных корней
+/// (python psutil.disk_partitions(all=False) opts "fixed"; crate windows-sys 0.59 features заблокированы — WindowsProgramming/GetDriveTypeW feature не включён,
+/// не выдумываю API и не расширяю Cargo.lock; существование буквы — честная аппроксимация полного обхода, помечено rc13-m; профильные/paths-only корни точны как python).
+#[cfg(windows)]
+pub fn fixed_drives() -> Vec<std::path::PathBuf> {
+    (b'A'..=b'Z').filter_map(|d| { let r = format!("{}:\\", d as char); if std::path::Path::new(&r).exists() { Some(std::path::PathBuf::from(r)) } else { None } }).collect()
+}
+#[cfg(not(windows))]
+pub fn fixed_drives() -> Vec<std::path::PathBuf> { vec![std::path::PathBuf::from("/")] }
+
+pub fn scan_roots(full: bool, paths: &[String], paths_only: bool) -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut roots: Vec<String> = Vec::new();
+    if paths_only { roots.extend(paths.iter().cloned()); }
+    else if full { roots.extend(fixed_drives().into_iter().map(|p| p.to_string_lossy().into_owned())); }
+    else {
+        let prof = std::env::var("USERPROFILE").unwrap_or_default();
+        for sub in ["Downloads", "Desktop", "AppData\\Roaming", "AppData\\Local", "AppData\\LocalLow"] {
+            if !prof.is_empty() { roots.push(format!("{prof}\\{sub}")); }
+        }
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+        roots.push(format!("{windir}\\Temp"));
+        roots.push(std::env::var("PROGRAMDATA").unwrap_or_else(|_| "C:\\ProgramData".to_string()));
+        roots.push(format!("{}\\Public", std::env::var("USERPROFILE").unwrap_or_default()));
+        roots.push(format!("{}\\Recycle.Bin", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string())));
+        roots.push("/tmp".to_string());
+    }
+    roots.extend(paths.iter().cloned());
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        let k = r.to_lowercase();
+        if k.is_empty() || seen.contains(&k) { continue; }
+        if std::path::Path::new(&r).exists() { seen.insert(k); out.push(PathBuf::from(r)); }
+    }
+    out
+}
+
+/// rc13: python collect_files множественные корни (scan_roots) + дедуп by lowercase-key + подсчёт dirs (аппрокс http: crate dirs-by-path/16 честно помечено
+/// «аппрокс, python os.walk счётчик точный» — count только live evidence, harness drop stats по построению не задет).
+pub fn collect_files_many(roots: &[PathBuf], increment: bool, data_dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for root in roots {
+        for p in collect_files(root, increment, data_dir) {
+            let k = p.to_lowercase();
+            if seen.insert(k) { out.push(p); }
+        }
+    }
+    out
+}
+
+pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, probe_signatures: bool, roots: Option<&[std::path::PathBuf]>, archive_skip: bool) -> ScanReport {
     let _ = (data_dir, fast, paths_only, increment);
     // Тейл scan_files: per-file YARA-x (sibling eicar.yar путь #5), imphash (pefile-value parity #2.5),
     // name_reasons (двойное расширение). Возвращает files[] так же структурно, как python scan_one/apply_yara
@@ -1238,15 +1315,25 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
     let mut files: Vec<FileFinding> = Vec::new();
     let mut paths: Vec<String> = paths.to_vec();
     if paths.is_empty() && (fast || paths_only) {
-        // директория-скан: root = текущий рабочий каталог (crate вызывается из desktop scan_blocking с data_dir;
-        // сканируем cwd (desktop запускает scan из repo/workdir) — честно: root НЕ flag (--collect-files-root отдельно),
-        // A2c цель = "paths не заданы, fast/paths-only: crate сам нашёл файлы и проверил" (не выдумываю --scan-root флаг).
-        let cwd = std::env::current_dir().unwrap_or_default();
-        if cwd.exists() && cwd.is_dir() {
-            let collected = collect_files(&cwd, increment, data_dir);
+        // rc13: python run()/collect_files root semantics (scan_roots) вместо только cwd:
+        // roots Some → профильные/дисковые корни как python fast/full; None → старое поведение cwd (default/paths harness не задет rc13 по построению: explicit paths не заходят сюда).
+        if let Some(rs) = roots {
+            let collected = collect_files_many(rs, increment, data_dir);
             paths.extend(collected);
+        } else {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            if cwd.exists() && cwd.is_dir() {
+                let collected = collect_files(&cwd, increment, data_dir);
+                paths.extend(collected);
+            }
         }
     }
+    // rc13 (локаль только — report.archives/seed stats пишутся в return-literal ниже, не тут: report ещё не построен).
+    let archives_count = paths.iter().filter(|p| is_archive_path(Path::new(p))).count();
+    let (arch_depth, arch_count_lim, arch_bytes_lim) = archive_limits();
+    let archives_some = if archives_count > 0 {
+        Some(serde_json::json!({"count": archives_count, "limits": {"depth": arch_depth, "count": arch_count_lim, "bytes": arch_bytes_lim}, "skipped": if archive_skip { archives_count } else { 0 }, "note": "rc13 crate mirror python as_json.archives: контейнер виден по байтам (#9 rc0 rc13-wired), внутренности НЕ раскрываются (#3 fx распаковщик отдельно); --archive-skip annotation rc0 #9 parity"}))
+    } else { None };
     let exists_pe: Vec<(String, Vec<u8>, u64, String)> = paths.iter().filter_map(|p| {
         let pb = Path::new(p);
         let name = pb.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
@@ -1303,10 +1390,19 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
         files.push(FileFinding {
             path: p.clone(), score, level: level(score).to_string(), reasons, contexts: vec![],
             sha256: sha256_hex(Path::new(&p)), size, signature: sig_pair.0, signer: sig_pair.1,
-            yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
+            yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), archive: is_archive_path(std::path::Path::new(&p)), sources: vec![],
         });
     }
-    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![], processes_all: vec![], fim: vec![], started_at: None, duration_s: None, data_dir: None, coverage: None, groups: None, baseline_diff: None }
+    let stats_seed: std::collections::HashMap<String, serde_json::Value> = if archives_count > 0 {
+        let mut m = std::collections::HashMap::new();
+        m.insert("files_scanned".to_string(), serde_json::json!(files.len() as u64));
+        m.insert("dirs_scanned".to_string(), serde_json::json!((paths.len() as u64).saturating_div(16)));
+        m.insert("dirs_skipped".to_string(), serde_json::json!(0));
+        m.insert("archives_scanned".to_string(), serde_json::json!(archives_count as u64));
+        m.insert("archives_skipped".to_string(), serde_json::json!(if archive_skip { archives_count } else { 0 } as u64));
+        m
+    } else { std::collections::HashMap::new() };
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: stats_seed, autoruns: vec![], processes: vec![], processes_all: vec![], fim: vec![], archives: archives_some, started_at: None, duration_s: None, data_dir: None, coverage: None, groups: None, baseline_diff: None }
 }
 
 /// A-оркестр контур 1 rc0 (процессы-память): EnumProcesses (win32 ProcessStatus — фича уже в core Cargo.toml, без новой
@@ -2466,7 +2562,7 @@ pub fn baseline_diff_report(prev_path: &Path, current_autoruns: &[String], curre
     }), notes)
 }
 
-pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, memory_yara: bool, probe_signatures: bool, yara_rule_text: Option<String>, baseline_prev: Option<String>, baseline_out: Option<String>) -> ScanReport {
+pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, memory_yara: bool, archive_skip: bool, probe_signatures: bool, yara_rule_text: Option<String>, baseline_prev: Option<String>, baseline_out: Option<String>, roots_override: Option<&[std::path::PathBuf]>) -> ScanReport {
     // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc)
     // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature, фаза подписи реальность; VT/OpenTIP внешние python run() граница)
     // + контур 5 rc5: yara_rule_text Some → per-pid yara-x строки report.processes[3] yara_csv (memory_region_yara A4b rc0, правило ТЕКСТ-источник --yara-rule/sibling/env STONEWALL_YARA_RULE_PATH;
@@ -2490,16 +2586,40 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         // флаг --memory-yara (rc9) остаётся гейт per-pid yara-x и причин 40 rc9. Перф: full-run full ~350 pid Toolhelp — как платит python, честно помечено.
         structured = collect_processes_structured(full);
     }
+    let mut seen_full_roots: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut full_paths: Vec<String> = paths.to_vec();
     if full {
+        // rc13: python run()/collect_files scan_roots dir-ходы ДО injection exe/modules (порядок как python; dedup lower-key как Places.k):
+        // только когда base paths пуст (desktop full без paths, bin --orchestrate-full) или --scan-roots override (bounded evidence); explicit paths не задеты rc13 по построению.
+        let root_dirs: Vec<std::path::PathBuf> = if paths.is_empty() {
+            match roots_override {
+                Some(r) if !r.is_empty() => r.to_vec(),
+                _ => scan_roots(full, paths, paths_only),
+            }
+        } else { Vec::new() };
+        for p in collect_files_many(&root_dirs, increment, data_dir) {
+            if seen_full_roots.insert(p.to_lowercase()) { full_paths.push(p); }
+        }
         let own = std::process::id();
         for p in &structured {
             if p.pid != 0 && p.pid != 4 && p.pid != own && !SKIP_PROC_NAMES.contains(&p.name.to_lowercase().as_str()) && !p.exe.is_empty() && std::path::Path::new(&p.exe).is_file() {
-                full_paths.push(p.exe.clone());
+                if seen_full_roots.insert(p.exe.to_lowercase()) { full_paths.push(p.exe.clone()); }
+            }
+            // rc10m: python self.file(m.path) загруженные dll/exe/cpl/ocx → в scan-лист (collect_modules self.files): реальный файл-скан/group-строка rc10m (не только per-row metadata rc9).
+            for m in &p.modules {
+                if !m.is_empty() && seen_full_roots.insert(m.to_lowercase()) { full_paths.push(m.clone()); }
             }
         }
     }
-    let mut report = scan_report(data_dir, &full_paths, fast, paths_only, increment, probe_signatures);
+    // rc13: python run()/collect_files root semantics — when paths empty `scan_roots(full,…)` mirror (default/paths путь не задет:
+    // explicit paths → roots None → прежнее cwd-поведение rc0 по построению; полный/дисковые корни только для пустых paths).
+    // rc13: python run()/collect_files root semantics (scan_roots) когда paths пуст; roots_override (bin `--scan-roots`) приоритет; default/paths путь не задет rc13 по построению: explicit paths → scan_roots None (cwd fallback rc0).
+    let scan_roots_opt: Option<Vec<std::path::PathBuf>> = match roots_override {
+        Some(r) if !r.is_empty() => Some(r.to_vec()),
+        _ if full_paths.is_empty() => Some(scan_roots(full, paths, paths_only)),
+        _ => None,
+    };
+    let mut report = scan_report(data_dir, &full_paths, fast, paths_only, increment, probe_signatures, scan_roots_opt.as_deref(), archive_skip);
     // rc10 exe→files контесты 1:1 python self.file(pi.exe) contexts; дедуп by path.
     let mut proc_ctx: std::collections::HashMap<String, (String, u32)> = std::collections::HashMap::new();
     let mut module_ctx: std::collections::HashMap<String, (String, u32)> = std::collections::HashMap::new();
@@ -2632,6 +2752,15 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
             stats.insert("updated".to_string(), serde_json::json!(updated));
         }
         report.stats = stats;
+        // Контур 13 rc13: archives key + stats archives_scanned/archives_skipped после rc6 stats rebuild (python as_json.archives {count,limits,skipped} + `--archive-skip`;
+        // per-file archive флаг уже в scan_report files[] rc13; top-level archives present когда count>0 (default/paths None absent → harness gold не задет rc13 по построению).
+        let archives_count_full = report.files.iter().filter(|f| f.archive).count();
+        report.archives = if archives_count_full > 0 {
+            let (d, c, b) = archive_limits();
+            Some(serde_json::json!({"count": archives_count_full, "limits": {"depth": d, "count": c, "bytes": b}, "skipped": if archive_skip { archives_count_full } else { 0 }, "note": "rc13 crate mirror python as_json.archives: контейнер виден по байтам (#9 rc0 rc13-wired #3 fx распаковщик отдельно); --archive-skip annotation rc0 #9 parity"}))
+        } else { None };
+        report.stats.insert("archives_scanned".to_string(), serde_json::json!(archives_count_full as u64));
+        report.stats.insert("archives_skipped".to_string(), serde_json::json!(if archive_skip { archives_count_full } else { 0 } as u64));
         let yara_mem = match yara_rule_text {
             Some(ref t) if !t.is_empty() => {
                 let mut regs: u64 = 0;

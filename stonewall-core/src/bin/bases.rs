@@ -180,7 +180,7 @@ fn main() {
         // Контур 4 rc4 evidence: per-file PS Get-AuthenticodeSignature (PS_SIGNATURES python text 1:1 crate-side ps1 temp; harness-safe файл-паттерн),
         // unsigned fixture → 'NotSigned'/'Error' stun real honest rc4 (не выдумываю Valid); real signed path (C:\Windows\notepad.exe) показывает реальный signer row rc4.
         let files = vec![format!("tests\\golden\\fixture\\eicar.com"), format!("tests\\golden\\fixture\\kind0.exe"), "C:\\Windows\\notepad.exe".to_string()];
-        let report = stonewall_core::scan_report(&dir, &files, false, false, false, true);
+        let report = stonewall_core::scan_report(&dir, &files, false, false, false, true, None, false);
         let sig_rows = report.files.iter().filter(|f| !f.signature.is_empty()).count();
         let stub_rows = report.files.iter().filter(|f| f.signature == "Error" || f.signature == "NotSigned").count();
         let notepad = report.files.iter().find(|f| f.path.contains("notepad.exe")).map(|f| (f.signature.clone(), f.signer.clone())).unwrap_or_default();
@@ -215,7 +215,13 @@ fn main() {
         // Контур 7 rc7: baseline prev/out (--baseline [path] как python; --baseline-out tmp override — default data_dir/baseline.json).
         let memory_yara = std::env::args().any(|a| a == "--memory-yara");
         // A-оркестр rc9: модули процесса/причины памяти под --memory-yara (python --memory-yara default-off; crate per-pid источник rc5 + modules rc9, автоматический scan_memory не переехал — помечено rc9).
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, memory_yara, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone());
+        let archive_skip = std::env::args().any(|a| a == "--archive-skip");
+        // rc13 evidence-only multi-root: `--scan-roots C:\tmp,D:\x` (существующие dirs через запятую; exist-овой фильтр инвертирован как python scan_roots dedup exist) — ограничивает корень full-run для bounded evidence (полный диск python-equiv semantics тот же, perf граница rc13 честно).
+        let roots_override: Option<Vec<std::path::PathBuf>> = if let Some(arg) = std::env::args().skip_while(|a| a != "--scan-roots").skip(1).next() {
+            let v: Vec<std::path::PathBuf> = arg.split(',').filter_map(|s| { let p = std::path::PathBuf::from(s.trim()); if !p.as_os_str().is_empty() && p.exists() && p.is_dir() { Some(p) } else { None } }).collect();
+            if v.is_empty() { None } else { Some(v) }
+        } else { None };
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, memory_yara, archive_skip, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone(), roots_override.as_deref());
         let yara_hits: usize = report.processes_all.iter().filter(|p| !p.yara.is_empty()).count();
         let mod_rows: usize = report.processes_all.iter().filter(|p| !p.modules.is_empty()).count();
         let mod_total: usize = report.processes_all.iter().map(|p| p.modules.len()).sum();
@@ -254,7 +260,7 @@ fn main() {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, false, None, None, None);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, false, false, None, None, None, None);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         if autoruns_all {
