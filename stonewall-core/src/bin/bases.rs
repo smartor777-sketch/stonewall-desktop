@@ -19,6 +19,7 @@ fn main() {
     let mut fast = false;
     let mut paths_only = false;
     let mut increment = false;
+    let mut collect_root: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -34,6 +35,7 @@ fn main() {
             "--fast" => fast = true,
             "--paths-only" => paths_only = true,
             "--incremental" => increment = true,
+            "--collect-files-root" => collect_root = args.next(),
             _ => {}
         }
     }
@@ -80,6 +82,11 @@ fn main() {
     if !paths.is_empty() {
         let report = stonewall_core::scan_report(&dir, &paths, fast, paths_only, increment);
         println!("{}", serde_json::to_string(&report).expect("scan report json"));
+        return;
+    }
+    if let Some(root) = collect_root {
+        let paths = stonewall_core::collect_files(Path::new(&root), increment, &dir);
+        println!("{}", serde_json::to_string(&serde_json::json!({"collect_root": root, "count": paths.len(), "paths": paths})).expect("collect-files json"));
         return;
     }
     if json_mode {

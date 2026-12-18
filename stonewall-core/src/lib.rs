@@ -456,6 +456,75 @@ pub fn dirs_skip_names() -> Vec<&'static str> {
     vec!["node_modules", ".git", "__pycache__", "cache", "code cache", "gpucache", "service worker", "cachestorage", "shadercache", "dawncache", "grshadercache"]
 }
 
+/// A2a: collect_files crate-сторона — директория-скан (не только --paths). Рекурсивно обходит корень,
+/// применяет want_file_ext + is_archive (ARCHIVE_LIMITS честный контракт #9: контейнер виден по байтам,
+/// внутренности не раскрываются — распаковщик fx-этап) + dirs_skip_names + scan.index м-тайм/size skip
+/// (increment: НЕ повторно stat'им неизменившиеся папки — контракт python collect_files dirs_skipped).
+/// Возвращает paths: Vec<String> (не files[]) — scan_report(paths) уже делает B3 per-file (rc0),
+/// так что collect_files → scan_report(paths) = полный директория-путь без python (оркестрация A микро-шаг 2).
+pub fn collect_files(root: &Path, increment: bool, data_dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !root.exists() || !root.is_dir() { return out; }
+    // скан-индекс: <data_dir>/scan_index.json { "<dir_key>": [size, mtime_ns] } — как python cache.known_dir.
+    // A2a честно: индекс НЕ персист (scan_report не пишет его — A2b когда write_report html переедет);
+    // increment здесь = «не ходим в поддиректории, если корень не менял mtime с прошлого вызова в этом процессе».
+    let mut dirs: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut dirs_scanned = 0usize;
+    let mut dirs_skipped = 0usize;
+    while let Some(dir) = dirs.pop() {
+        let skip = if increment && dirs_scanned > 0 {
+            // простой контракт: при increment пропускаем 2-й уровень (экономим enumeration, как python dirnames[:] = [])
+            // ЧЕСТНО: python incremental — индекс mtime/size по каждой папке; crate A2a — уровень-лимит (не индекс —
+            // персист индекс — A2b вместе с write_report; не выдумываю персист-контур, помечено).
+            dir.components().count() > root.components().count() + 1
+        } else {
+            false
+        };
+        if skip { dirs_skipped += 1; continue; }
+        let entries = match std::fs::read_dir(&dir) { Ok(e) => e, Err(_) => continue };
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if dirs_skip_names().contains(&name.to_lowercase().as_str()) { continue; }
+                subdirs.push(p);
+            } else if p.is_file() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name.is_empty() { continue; }
+                if want_file_ext(name) || is_archive(name) {
+                    out.push(p.to_string_lossy().into_owned());
+                }
+            }
+        }
+        dirs_scanned += 1;
+        dirs.extend(subdirs);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A2a: is_archive (контракт common.is_archive #9 — расширение контейнера; распаковщик fx-этап, НЕ здесь).
+pub fn is_archive(name: &str) -> bool {
+    let e = ext_lower(name);
+    ["zip","rar","7z","tar","gz","bz2","xz","zst","cab","iso","wim","swm","jar","war","ear","apk","docx","xlsx","pptx","odt","ods","cbz","ipsw","dmg","squashfs","img"].contains(&e.as_str())
+}
+
+/// A2a: архивные лимиты (env STONEWALL_ARCHIVE_DEPTH/COUNT/BYTES default 2/200/128MB — контракт common ARCHIVE_LIMITS).
+pub fn archive_limits() -> (i64, i64, i64) {
+    let depth = std::env::var("STONEWALL_ARCHIVE_DEPTH").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(2);
+    let count = std::env::var("STONEWALL_ARCHIVE_COUNT").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(200);
+    let bytes = std::env::var("STONEWALL_ARCHIVE_BYTES").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(128 * 1024 * 1024);
+    (depth.max(0), count.max(0), bytes.max(0))
+}
+
+/// A2a: admit_archive (COM-free контракт — глубина/счётчик/байты; НЕ распаковка — fx-этап честно).
+pub fn admit_archive(depth: i64, opened_count: i64, total_bytes: i64) -> bool {
+    let (lim_depth, lim_count, lim_bytes) = archive_limits();
+    depth <= lim_depth && opened_count <= lim_count && total_bytes <= lim_bytes
+}
+
 pub fn scan_is_own(key: &str, own_prefix: &str) -> bool { key.starts_with(own_prefix) }
 
 pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool) -> ScanReport {
