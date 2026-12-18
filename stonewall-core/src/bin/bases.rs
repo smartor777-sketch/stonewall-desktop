@@ -12,6 +12,7 @@ fn main() {
     let mut contains: Option<String> = None;
     let mut imphash_contains: Option<String> = None;
     let mut imphash_of: Option<String> = None;
+    let mut yara_of: Option<String> = None;
     let mut imphash_dump: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -20,6 +21,7 @@ fn main() {
             "--json" => json_mode = true,
             "--contains" => contains = args.next(),
             "--imphash-contains" => imphash_contains = args.next(),
+            "--yara-of" => { yara_of = args.next(); }
             "--imphash-of" => imphash_of = args.next(),
             "--imphash-dump" => imphash_dump = args.next(),
             _ => {}
@@ -36,6 +38,15 @@ fn main() {
         let fnm = Path::new(&v).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let _fn = Path::new(&v).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         println!("{}", serde_json::to_string(&serde_json::json!({"file": _fn, "imphash": stonewall_core::imphash_of_file(Path::new(&v))})).expect("json"));
+        return;
+    }
+    if let Some(p) = yara_of {
+        let yara_file = std::path::Path::new(&p).with_file_name("eicar.yar");
+        let rul = std::fs::read_to_string(&yara_file).unwrap_or_default();
+        let data = std::fs::read(&p).unwrap_or_default();
+        let names = stonewall_core::yara_matches(&rul, &data);
+        let fnm = Path::new(&p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        println!("{}", serde_json::to_string(&serde_json::json!({"file": fnm, "yara_matches": names})).expect("json"));
         return;
     }
     if let Some(v) = imphash_contains {
@@ -63,4 +74,3 @@ fn main() {
 
 
 // imphash gold regen touch
-

@@ -18,6 +18,7 @@ name = "stonewall-core-scan"
 path = "src/bin/scan.rs"
 
 [dependencies]
+yara-x = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 object = "0.36"

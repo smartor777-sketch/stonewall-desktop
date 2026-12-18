@@ -254,7 +254,7 @@ def case_imphash_compute_parity(diff_mode, rust_bin):
 
 def main():
     ap = argparse.ArgumentParser(description="Slice #2.5 scan-parity + #3b imphash parity gates")
-    ap.add_argument("--case", default="scan-parity", choices=["scan-parity", "imphash-compute-parity"])
+    ap.add_argument("--case", default="scan-parity", choices=["scan-parity", "imphash-compute-parity", "yara-parity"])
     ap.add_argument("--generate", action="store_true")
     ap.add_argument("--diff", action="store_true")
     ap.add_argument("--self-check", action="store_true")

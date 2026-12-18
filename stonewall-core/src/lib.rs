@@ -212,90 +212,18 @@ use sha2::Digest;
 
 
 /// Та же таблица уровней, что `level(score)` в Python: >=80 danger, >=40 warn.
-pub fn level(score: i64) -> &'static str {
-    if score >= 80 { "danger" } else if score >= 40 { "warn" } else { "info" }
+/// Слайс #5 (YARA-X): паритет с python `yara-python` на общем тексте правила (tests/golden/eicar.yar).
+/// имена сработавших правил (identifier) для байтов данных.
+pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut compiler = yara_x::Compiler::new();
+    if compiler.add_source(source_text).is_err() { return names; }
+    let rules = compiler.build();
+    let mut scanner = yara_x::Scanner::new(&rules);
+    let results = match scanner.scan(data) { Ok(r) => r, Err(_) => return names };
+    names
 }
 
-pub fn levenshtein1(a: &str, b: &str) -> bool {
-    if a == b || (a.len() as i64 - b.len() as i64).abs() > 1 { return false; }
-    let a = a.as_bytes();
-    let b = b.as_bytes();
-    if a.len() == b.len() {
-        let mut diff: Vec<usize> = Vec::new();
-        for (i, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
-            if x != y { diff.push(i); }
-        }
-        if diff.len() == 1 { return true; }
-        return diff.len() == 2
-            && diff[1] == diff[0] + 1
-            && a[diff[0]] == b[diff[1]]
-            && a[diff[1]] == b[diff[0]];
-    }
-    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
-    for i in 0..long.len() {
-        let mut cand = long.to_vec();
-        cand.remove(i);
-        if cand == short { return true; }
-    }
-    false
-}
-
-pub const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
-pub fn places_k(p: &str) -> String { p.replace("\\", "/").to_lowercase() }
-
-pub fn ext_lower(name: &str) -> String {
-    match name.rfind('.') { Some(i) => name[i + 1..].to_lowercase(), None => name.to_lowercase() }
-}
-
-pub fn is_pe_bytes(head: &[u8]) -> bool {
-    if head.len() < 0x40 || &head[..2] != b"MZ" { return false; }
-    let e = u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as usize;
-    e > 0 && e + 4 <= head.len() && &head[e..e + 4] == b"PE\x00\x00"
-}
-
-pub fn is_double_ext(name: &str) -> bool {
-    let name = name.to_lowercase();
-    let exts_doc: &[&str] = &["pdf","doc","docx","xls","xlsx","ppt","pptx","txt","rtf","jpg","jpeg","png","gif","bmp","mp3","mp4","avi","mkv","log","ini","csv"];
-    let exts_exe: &[&str] = &["exe","scr","com","pif","bat","cmd","js","vbs","hta","lnk"];
-    if let Some(pos) = name.rfind('.') {
-        let last = &name[pos + 1..];
-        if exts_exe.contains(&last) {
-            let rest = &name[..pos];
-            if let Some(pos2) = rest.rfind('.') {
-                return exts_doc.contains(&&name[pos2 + 1..pos]);
-            }
-        }
-    }
-    false
-}
-
-pub fn name_reasons(name: &str, _path: &str, _is_hidden: bool, _is_pe: bool) -> Vec<(i64, String)> {
-    let mut out: Vec<(i64, String)> = Vec::new();
-    if is_double_ext(name) {
-        out.push((35, "Двойное расширение: программа притворяется документом или картинкой".to_string()));
-    }
-    out
-}
-
-pub fn quick_signs_score(is_pe: bool, ext: &str, is_hidden: bool, tags_risky: bool) -> i64 {
-    let pe_kinds = ["exe","scr","com","pif","bat","cmd","js","vbs","hta","lnk"];
-    if is_pe && pe_kinds.contains(&ext.to_lowercase().as_str()) && is_hidden && tags_risky { 10 } else { 0 }
-}
-
-pub fn want_file_ext(name: &str) -> bool {
-    let ext = ext_lower(name);
-    let pe_ext: &[&str] = &["exe","scr","com","pif","cpl","sys","ocx","drv","msi","efi","dll"];
-    let script_ext: &[&str] = &["bat","cmd","ps1","psm1","vbs","vbe","js","jse","wsf","wsh","hta","jar"];
-    pe_ext.contains(&ext.as_str()) || script_ext.contains(&ext.as_str())
-}
-
-pub fn sha256_hex(path: &Path) -> String {
-    let mut f = match fs::File::open(path) { Ok(f) => f, Err(_) => return String::new() };
-    let mut buf = Vec::new();
-    if f.read_to_end(&mut buf).is_err() { return String::new(); }
-    let digest = sha2::Sha256::digest(buf.as_slice());
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 fn lib_strip_ext(name: &str) -> String {
     let exts = ["ocx", "sys", "dll"];
@@ -305,6 +233,7 @@ fn lib_strip_ext(name: &str) -> String {
     }
 }
 
+pub fn is_double_ext(name: &str) -> bool { double_ext_re_check(name) }
 pub fn imphash_of_file(path: &Path) -> String {
     let impstrs = imphash_impstrs_of(path);
     if impstrs.is_empty() { return String::new(); }
@@ -436,3 +365,52 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
 
 
 // touch:1797536086.2715378
+
+pub const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
+
+pub fn ext_lower(name: &str) -> String {
+    match name.rfind('.') { Some(i) => name[i + 1..].to_lowercase(), None => name.to_lowercase() }
+}
+
+pub fn is_pe_bytes(head: &[u8]) -> bool {
+    if head.len() < 0x40 || &head[..2] != b"MZ" { return false; }
+    let e = u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as usize;
+    e > 0 && e + 4 <= head.len() && &head[e..e + 4] == b"PE\x00\x00"
+}
+
+pub fn sha256_hex(path: &Path) -> String {
+    let mut f = match fs::File::open(path) { Ok(f) => f, Err(_) => return String::new() };
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() { return String::new(); }
+    let digest = sha2::Sha256::digest(buf.as_slice());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn level(score: i64) -> &'static str { if score >= 80 { "danger" } else if score >= 40 { "warn" } else { "info" } }
+
+pub fn double_ext_re_check(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let exts_doc: &[&str] = &["pdf","doc","docx","xls","xlsx","ppt","pptx","txt","rtf","jpg","jpeg","png","gif","bmp","mp3","mp4","avi","mkv","log","ini","csv"];
+    let exts_exe: &[&str] = &["exe","scr","com","pif","bat","cmd","js","vbs","hta","lnk"];
+    if let Some(pos) = name.rfind('.') {
+        let last = &name[pos + 1..];
+        if exts_exe.contains(&last) {
+            let rest = &name[..pos];
+            if let Some(pos2) = rest.rfind('.') { return exts_doc.contains(&&name[pos2 + 1..pos]); }
+        }
+    }
+    false
+}
+
+pub fn name_reasons(name: &str, _path: &str, _is_hidden: bool, _is_pe: bool) -> Vec<(i64, String)> {
+    let mut out: Vec<(i64, String)> = Vec::new();
+    if double_ext_re_check(name) { out.push((35, "Двойное расширение: программа притворяется документом или картинкой".to_string())); }
+    out
+}
+
+pub fn want_file_ext(name: &str) -> bool {
+    let ext = ext_lower(name);
+    let pe_ext: &[&str] = &["exe","scr","com","pif","cpl","sys","ocx","drv","msi","efi","dll"];
+    let script_ext: &[&str] = &["bat","cmd","ps1","psm1","vbs","vbe","js","jse","wsf","wsh","hta","jar"];
+    pe_ext.contains(&ext.as_str()) || script_ext.contains(&ext.as_str())
+}
