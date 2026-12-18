@@ -23,6 +23,15 @@ pub struct UiFinding {
     pub imphash: String,
     pub virus_total_url: String,
     pub sources: Vec<String>,
+    /// rc11: process row pid (file rows None) — аддитивно skip-empty (frontend camelCase `pid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// rc11: process row remotes `ip:port` (crate rc8 / python) — аддитивно skip-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remotes: Vec<String>,
+    /// rc11: count загруженных модулей процесса (crate rc9 per-row modules[] len под --memory-yara) — аддитивно skip-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -59,6 +68,18 @@ pub struct ScanResult {
     pub groups: Option<serde_json::Value>,
     pub findings: Vec<UiFinding>,
     pub log_tail: Vec<String>,
+    /// rc11: строки таблицы процессов (findings process-rows; pid/remotes/modCount аддитивно). Пусто не сериализуется (default/paths/fast json desktop байт-стабильно rc11; full desktop колонки наполнитель).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<UiFinding>,
+    /// rc11: секции «Автозагрузка» (crate rc1 winreg rows / python self.autoruns). Пусто не сериализуется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub autoruns: Vec<serde_json::Value>,
+    /// rc11: FIM снимок (crate rc1 11 путей / python fim_snapshot). Пусто не сериализуется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fim: Vec<serde_json::Value>,
+    /// rc11: дельта baseline (crate rc7 / python _baseline_diff); UI отображает при Some (desktop full пишет snapshot rc7, UI-флаг отображения default off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_diff: Option<serde_json::Value>,
 }
 
 fn level(score: i64) -> &'static str {
@@ -178,6 +199,9 @@ fn finding_from(value: &Value, is_process: bool) -> UiFinding {
         sha256,
         imphash,
         sources,
+        pid: value.get("pid").and_then(Value::as_u64).map(|v| v as u32),
+        remotes: value.get("remotes").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        mod_count: value.get("modules").and_then(Value::as_array).map(|items| items.len() as u32),
     }
 }
 
@@ -241,6 +265,10 @@ pub fn parse_report(
         coverage: value.get("coverage").cloned(),
         groups: value.get("groups").cloned(),
         findings,
+        processes: value.get("processes").and_then(Value::as_array).map(|items| items.iter().map(|item| finding_from(item, true)).collect()).unwrap_or_default(),
+        autoruns: value.get("autoruns").and_then(Value::as_array).map(|items| items.to_vec()).unwrap_or_default(),
+        fim: value.get("fim").and_then(Value::as_array).map(|items| items.to_vec()).unwrap_or_default(),
+        baseline_diff: value.get("baseline_diff").cloned(),
         log_tail,
     }
 }

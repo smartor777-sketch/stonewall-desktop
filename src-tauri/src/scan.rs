@@ -142,6 +142,10 @@ fn cancelled_result(log_tail: Vec<String>) -> ScanResult {
         coverage: None,
         groups: None,
         findings: Vec::new(),
+        processes: Vec::new(),
+        autoruns: Vec::new(),
+        fim: Vec::new(),
+        baseline_diff: None,
         log_tail,
     }
 }

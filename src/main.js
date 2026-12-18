@@ -421,6 +421,75 @@ function sanitizeNote(text) {
     .replace(/Glassbox/gi, 'StoneWall Desktop');
 }
 
+function renderResultTables(result) {
+  // rc11: вкладки агрессивный блок таблиц (`result` camelCase serde ScanResult).
+  // Работает когда DOM готов (engine rust full/desktop python fallback json наполняются rc1/rc6/rc9/rc10; headless клик не делаем — граница #6.1 честно, node --check gates syntax).
+  const mount = () => {
+    let root = document.getElementById('resultTables');
+    if (!root) {
+      root = document.createElement('section');
+      root.id = 'resultTables';
+      root.setAttribute('data-rc', '11');
+      document.body.appendChild(root);
+    }
+    root.textContent = '';
+    const h = (t) => { const el = document.createElement('h3'); el.textContent = t; return el; };
+    const tbl = (head, rows) => {
+      const t = document.createElement('table');
+      const tr = document.createElement('tr');
+      head.forEach((x) => { const th = document.createElement('th'); th.textContent = x; tr.appendChild(th); });
+      t.appendChild(tr);
+      rows.forEach((r) => { const tr2 = document.createElement('tr'); r.forEach((c) => { const td = document.createElement('td'); td.textContent = c ?? ''; tr2.appendChild(td); }); t.appendChild(tr2); });
+      return t;
+    };
+    const procs = Array.isArray(result.processes) ? result.processes : [];
+    if (procs.length) {
+      root.appendChild(h('Процессы (' + procs.length + ')'));
+      const rows = procs.slice(0, 200).map((p) => [
+        p.pid !== undefined && p.pid !== null ? String(p.pid) : '',
+        p.path ? (p.path.split(/[\\/]/).pop() || p.path) : '',
+        p.path || '',
+        p.signature || '',
+        Array.isArray(p.remotes) ? String(p.remotes.length) : '0',
+        String(p.score ?? 0),
+      ]);
+      root.appendChild(tbl(['PID', 'Имя', 'Файл', 'Подпись', 'Соед.', 'Балл'], rows));
+    }
+    const autoruns = Array.isArray(result.autoruns) ? result.autoruns : [];
+    if (autoruns.length) {
+      root.appendChild(h('Автозагрузка (' + autoruns.length + ')'));
+      const rows = autoruns.slice(0, 200).map((r) => {
+        if (Array.isArray(r)) return [r[0] || '', r[1] || '', r[2] || '', r[3] || ''];
+        if (r && typeof r === 'object') return [r.location || '', r.name || '', r.command || '', r.path || ''];
+        return [String(r)];
+      });
+      root.appendChild(tbl(['Где', 'Имя', 'Команда', 'Путь'], rows));
+    }
+    const fim = Array.isArray(result.fim) ? result.fim : [];
+    if (fim.length) {
+      root.appendChild(h('FIM (' + fim.length + ')'));
+      const rows = fim.slice(0, 200).map((f) => {
+        if (f && typeof f === 'object') return [f.path || '', String(f.present === undefined ? '' : f.present), f.sha256 ? f.sha256.slice(0, 12) : '', String(f.size ?? '')];
+        return [String(f)];
+      });
+      root.appendChild(tbl(['Путь', 'present', 'sha256 (12)', 'size'], rows));
+    }
+    const bd = result.baselineDiff && typeof result.baselineDiff === 'object' ? result.baselineDiff : null;
+    if (bd) {
+      root.appendChild(h('Baseline-дельта'));
+      const p = document.createElement('p');
+      p.textContent = 'has_baseline=' + String(!!bd.has_baseline) + ' added=' + String(Array.isArray(bd.added) ? bd.added.length : 0) +
+        ' removed=' + String(Array.isArray(bd.removed) ? bd.removed.length : 0) +
+        ' fim_added=' + String(bd.fim && Array.isArray(bd.fim.added) ? bd.fim.added.length : 0);
+      root.appendChild(p);
+    }
+    if (!procs.length && !autoruns.length && !fim.length && !bd) {
+      root.textContent = '';
+    }
+  };
+  if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', mount); } else { mount(); }
+}
+
 function renderResult(result) {
   stonewallLastResult = result;
   stonewallHtmlPath = result.htmlPath ?? '';
@@ -436,6 +505,7 @@ function renderResult(result) {
     document.getElementById('scan-summary')?.classList.add('hidden');
   }
   renderFindings(result.findings ?? []);
+  renderResultTables(result);
 
   const labels = {
     ok: t('scanOk'),
