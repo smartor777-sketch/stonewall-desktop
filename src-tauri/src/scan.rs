@@ -41,7 +41,10 @@ pub struct ScanOptions {
     pub no_vt: bool,
     #[serde(default)]
     pub no_opentip: bool,
+    #[serde(default)]
     pub vt_limit: Option<u32>,
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -164,7 +167,29 @@ fn scan_blocking(
         *slot = None;
     }
 
-        let mut command = if options.engine_bases == "rust" {
+        if options.engine_bases == "rust" && !options.paths.is_empty() {
+        // Слайс A (оркестрация микро-шаг 1): когда движок rust И пути заданы явно (paths-only/fast —
+        // collect_* не нужны, пути даёт UI/CLI), desktop вызывает crate scan_report НАПРЯМУЮ
+        // (не спавнит python -m). Совпадает structurally с python scan_one/apply_yara (B/B2/B3 rc0):
+        // files[] path/score/level/reasons/sha256/size/yara/imphash — report::parse_report уже читает
+        // files[] тем же finding_from (harness drop additive keys → паритет rc0). Fallback python жив
+        // (engine_bases=py ИЛИ paths пуст — оркестрация run()/collect_* остаётся python до A2).
+        let c_paths: Vec<String> = options.paths.iter().map(|s| s.to_string()).collect();
+        let report = stonewall_core::scan_report(&data_dir, &c_paths, options.fast, false, options.incremental);
+        let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+        let reports_dir = data_dir.join("reports");
+        let _ = std::fs::create_dir_all(&reports_dir);
+        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let json_path = reports_dir.join(format!("report_{stamp}.json"));
+        if let Err(e) = std::fs::write(&json_path, &json_text) {
+            return Err(format!("Не удалось записать отчёт crate: {e}"));
+        }
+        let log_tail: Vec<String> = vec!["[crate scan_report] per-file yara-x+imphash+name_reasons (B/B2/B3 rc0)".to_string()];
+        return Ok(report::parse_report(
+            &serde_json::from_str(&json_text).unwrap_or(serde_json::Value::Object(serde_json::Map::new())),
+            &json_path, 0, log_tail));
+    }
+    let mut command = if options.engine_bases == "rust" {
         match setup::stonewall_core_exe("scan") {
             Some(bin) if bin.is_file() => {
                 let mut c = std::process::Command::new(bin);
