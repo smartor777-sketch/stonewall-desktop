@@ -366,6 +366,45 @@ pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
     yara_scan_scored(source_text, data).into_iter().map(|(n, _)| n).collect()
 }
 
+/// Контур 12 rc12: yara-python `rules.save()` bytecode на диске (tests/golden/scan_data/db/rules.yarc — 5394B magic `YARA`).
+/// ЧЕСТНО yara-x 0.14 НЕ компилирует python bytecode — compile НЕ выполняется, только header-сигнатура `YARA` + len (evidence не артефакт пустоты).
+/// XOR-стейдж: python `compile_rules`/`xor_rules` пишут на диск ключ sha256(b"stonewall-rule-db-v1"+env STONEWALL_RULES_XOR_KEY default "") — crate декодирует
+/// повторяющимся ключом → decoded содержит "rule "+ ("condition:"|"strings:") → источник компилируется yara-x (re-emit «источник из XOR-стейджа», plain-first fallback старых plain-баз rc0 не тронут).
+/// Возвращает (magic_YARA: bool, len_u64, xor_decoded_rule_text: Option<String>); компиляция bytecode yara-x ЧЕСТНО НЕ сделана rc12 помечено.
+pub fn rules_xor_key() -> Vec<u8> {
+    let mut h = sha2::Sha256::new();
+    h.update(b"stonewall-rule-db-v1");
+    h.update(std::env::var("STONEWALL_RULES_XOR_KEY").unwrap_or_default().as_bytes());
+    h.finalize().to_vec()
+}
+
+pub fn xor_decode(data: &[u8], key: &[u8]) -> Vec<u8> {
+    if key.is_empty() { return data.to_vec(); }
+    data.iter().enumerate().map(|(i, &b)| b ^ key[i % key.len()]).collect()
+}
+
+pub fn xor_encode(data: &[u8], key: &[u8]) -> Vec<u8> { xor_decode(data, key) }
+
+pub fn yarc_probe_bytes(data: &[u8]) -> (bool, u64, Option<String>) {
+    let magic = data.starts_with(b"YARA");
+    let len = data.len() as u64;
+    let key = rules_xor_key();
+    let decoded = xor_decode(data, &key);
+    let text = std::str::from_utf8(&decoded)
+        .ok()
+        .filter(|s| s.contains("rule ") && (s.contains("condition:") || s.contains("strings:")))
+        .map(str::to_string);
+    (magic, len, text)
+}
+
+/// rc12: probe файла `.yarc` + (при xor-decoded тексте) матч eicar-байт на декодированном источнике (parity text-path rc5 НЕ bytecode compile — честно rc12).
+pub fn yarc_probe(path: &std::path::Path, data: &[u8]) -> (bool, u64, Option<String>, Vec<String>) {
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let (magic, len, text) = yarc_probe_bytes(&bytes);
+    let names = text.as_deref().map(|t| yara_matches(t, data)).unwrap_or_default();
+    (magic, len, text, names)
+}
+
 pub fn custom_rule_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out: Vec<std::path::PathBuf> = Vec::new();
     // Принимает уровень db (python common RULES_CUSTOM_DIR) И уровень db/rules_custom напрямую.

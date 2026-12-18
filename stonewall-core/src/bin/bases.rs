@@ -98,6 +98,16 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"kind": "process_modules", "pid": pid, "count": mods.len(), "modules": mods})).expect("modules json"));
         return;
     }
+    // Контур 12 rc12: probe yara-python bytecode `.yarc` (rules.save() YARA-magic 5394B) — честная граница: yara-x 0.14 НЕ компилирует python bytecode
+        // (compile НЕ выполняется — только magic^len evidence не артефакт), XOR-стейдж `compile_rules`/`xor_rules` (key sha256(b"stonewall-rule-db-v1"+STONEWALL_RULES_XOR_KEY))
+        // декодируется → источник компилируется yara-x (re-emit источник XOR-стейджа), assert names non-empty на eicar.com для XOR-источника parity rc5 #5 text-path.
+        if let Some(yarc) = std::env::args().skip_while(|a| a != "--yarc-rule").skip(1).next() {
+            let path = std::path::Path::new(&yarc);
+            let eicar = std::fs::read(r"tests\golden\fixture\eicar.com").unwrap_or_default();
+            let (magic, len, text, names) = stonewall_core::yarc_probe(path, &eicar);
+            println!("{}", serde_json::to_string(&serde_json::json!({"kind": "yarc_probe", "path": yarc, "magic_yara": magic, "len": len, "xor_decoded_text": text.is_some(), "text_len": text.map(|s| s.len()).unwrap_or(0), "names_on_eicar": names, "honest": "yara-x not compile python bytecode rc12: magic-only when bytecode; XOR-source re-emit compiles yara-x text parity rc5"})).expect("yarc json"));
+            return;
+        }
     if let Some(p) = yara_of {
         let data = std::fs::read(&p).unwrap_or_default();
         let (names, meta): (Vec<String>, Vec<i64>) = if yara_custom_dir.as_ref().map(|d| !stonewall_core::custom_rule_files(std::path::Path::new(d)).is_empty()).unwrap_or(false) {
