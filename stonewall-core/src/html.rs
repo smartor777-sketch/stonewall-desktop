@@ -128,7 +128,7 @@ pub fn render_html(report: &crate::ScanReport) -> String {
     parts.push(format!("<div class='tile warn'><b>{warn}</b>Подозрительно</div>", warn = counts[1]));
     parts.push(format!("<div class='tile info'><b>{info}</b>Стоит проверить</div>", info = counts[2]));
     parts.push(format!("<div class='tile'><b>{n}</b>файлов проверено</div>", n = files_scanned));
-    parts.push(format!("<div class='tile'><b>{n}</b>процессов</div>", n = report.processes.len()));
+    parts.push(format!("<div class='tile'><b>{n}</b>процессов</div>", n = report.processes_all.len()));
     parts.push(format!("<div class='tile'><b>{n}</b>записей автозагрузки</div></div>", n = report.autoruns.len()));
     // Базы строка — presence-driven (hashdb/rules/vt_checked ключи): rc6 crate full-run несёт реальные hashdb/rules/updated/vt_checked;
     // default/paths путь stats={} → строка опускается честно (gold rc3 не задет). Формат python 1971-1973 1:1: хешей с пробел-группировкой,
@@ -212,14 +212,31 @@ pub fn render_html(report: &crate::ScanReport) -> String {
     parts.push(String::from("<h2>Как читать отчёт</h2><ul>"));
     parts.push(HOW_TO_READ_LI.to_string());
     parts.push(String::from("</ul>"));
-    // Все процессы (N реальное rc3) таблица rows [pid,name,exe,yara_csv,regions,bytes] → pid/name/exe/подпись/соединение (yara/regions/bytes честно json не html таблица rc3)
-    let n_procs = report.processes.len();
+    // Контур 8 rc8: Все процессы (len(processes_all) — python len(sc.procs)) таблица python 2006-2013 1:1:
+    // sorted(sc.procs, key=lambda p: p.name.lower()) (stable), строки PID, Имя, Файл, Подпись (signer or "нет подписи"
+    // если sig_status=="NotSigned"; skipped/без exe → пусто как pi.file None), Соед. (len(remotes) or '').
+    let n_procs = report.processes_all.len();
+    let own_pid = std::process::id();
+    let proc_skipped = |p: &crate::ProcFinding| -> bool {
+        p.pid == 0 || p.pid == 4 || p.pid == own_pid || p.exe.is_empty()
+            || matches!(p.name.to_lowercase().as_str(), "system" | "system idle process" | "registry" | "memory compression" | "secure system" | "memcompression")
+    };
+    let mut procs_sorted: Vec<&crate::ProcFinding> = report.processes_all.iter().collect();
+    procs_sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     let mut procs_rows = String::from("<tr><th>PID</th><th>Имя</th><th>Файл</th><th>Подпись</th><th>Соед.</th></tr>");
-    for row in &report.processes {
-        let pid = row.get(0).map(|s| html_esc(s)).unwrap_or_default();
-        let name = row.get(1).map(|s| html_esc(s)).unwrap_or_default();
-        let exe = row.get(2).map(|s| html_esc(s)).unwrap_or_default();
-        procs_rows.push_str(&format!("<tr><td>{pid}</td><td>{name}</td><td class='path'>{exe}</td><td></td><td></td></tr>"));
+    for p in procs_sorted {
+        let signer = if proc_skipped(p) {
+            String::new()
+        } else if !p.signer.is_empty() {
+            html_esc(&p.signer)
+        } else if p.sig_status == "NotSigned" {
+            "нет подписи".to_string()
+        } else {
+            String::new()
+        };
+        let rem = if p.remotes.is_empty() { String::new() } else { p.remotes.len().to_string() };
+        procs_rows.push_str(&format!("<tr><td>{}</td><td>{}</td><td class='path'>{}</td><td>{}</td><td>{}</td></tr>",
+            p.pid, html_esc(&p.name), html_esc(&p.exe), signer, rem));
     }
     parts.push(format!("<details><summary>Все процессы ({n_procs})</summary><table>{procs_rows}</table></details>"));
     // Вся автозагрузка (N реальное rc3) rows [location,name,command,signer]

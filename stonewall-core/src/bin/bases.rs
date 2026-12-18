@@ -198,7 +198,7 @@ fn main() {
         let probe_sigs = std::env::args().any(|a| a == "--probe-signatures");
         // Контур 7 rc7: baseline prev/out (--baseline [path] как python; --baseline-out tmp override — default data_dir/baseline.json).
         let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone());
-        let yara_hits: usize = report.processes.iter().filter(|r| r.len() > 3 && !r[3].is_empty()).count();
+        let yara_hits: usize = report.processes_all.iter().filter(|p| !p.yara.is_empty()).count();
         let sc_hash = report.stats.get("hashdb").and_then(|v| v.as_u64()).unwrap_or(0);
         let sc_rules = report.stats.get("rules").and_then(|v| v.as_u64()).unwrap_or(0);
         let sc_cov = report.coverage.as_ref().and_then(|c| c.get("verdict")).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -207,7 +207,7 @@ fn main() {
         let sc_dur = report.duration_s.as_deref().unwrap_or("");
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
-        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} yara_text={} yara_hits_rows={} rc6 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc5; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю); sc-counts rc6: hashdb={} rules={} coverage='{}' groups={} baseline={} duration='{}' admin={} (реальные счётчики/покрытие/группы full path — не артефакт; vt_checked=0 честно внешняя фаза)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, yara_hits, sc_hash, sc_rules, sc_cov, sc_groups, sc_baseline, sc_dur, report.admin);
+        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} processes_findings={} fim_rows={} yara_text={} yara_hits_rows={} rc8 (python collect_processes heuristics rc8: Toolhelp/class88 exe/LLI cmdline/remotes + cmd_checks/deleted/office/unsigned; 826 живых winreg crate — не артефакт; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю); sc-counts rc6: hashdb={} rules={} coverage='{}' groups={} baseline={} duration='{}' admin={} (реальные счётчики/покрытие/группы full path — не артефакт; vt_checked=0 честно внешняя фаза)", report.mode, report.autoruns.len(), report.processes_all.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, yara_hits, sc_hash, sc_rules, sc_cov, sc_groups, sc_baseline, sc_dur, report.admin);
         // Контур 7 rc7: baseline diff evidence (python _baseline_diff 1:1 FIM/строки; autoruns identity crate row vs python str(dict) помечено).
         let bd_ref = report.baseline_diff.as_ref();
         let bd_has2 = bd_ref.and_then(|b| b.get("has_baseline")).and_then(|v| v.as_bool()).unwrap_or(false);

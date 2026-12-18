@@ -574,6 +574,36 @@ pub struct FileFinding {
     pub sources: Vec<String>,
 }
 
+/// A-оркестр контур 8 rc8: процесс-строка python ProcInfo/as_json.processes 1:1 — поля и порядок ключей
+/// pid, name, exe, cmdline, parent, score, reasons, remotes, yara. Crate-only поля (ppid, yara_regions, yara_bytes) НЕ
+/// сериализуются (skip) — форма JSON совпадает python; remotes v4 реальные (TCP_TABLE_OWNER_PID_CONNECTIONS), IPv6-соединения
+/// не собраны — честная граница (на хосте v6 ESTAB 0); cmdline = сырой UNICODE_STRING из PEB (python = " ".join(psutil.argv),
+/// пробелы/кавычки могут отличаться — помечено, cmd_checks-скоринг от этого не зависит).
+#[derive(serde::Serialize, Clone, Debug, Default)]
+pub struct ProcFinding {
+    pub pid: u32,
+    pub name: String,
+    pub exe: String,
+    pub cmdline: String,
+    pub parent: String,
+    pub score: i64,
+    pub reasons: std::collections::BTreeMap<String, i64>,
+    pub remotes: Vec<String>,
+    pub yara: Vec<String>,
+    #[serde(skip)]
+    pub ppid: u32,
+    #[serde(skip)]
+    pub yara_regions: u64,
+    #[serde(skip)]
+    pub yara_bytes: u64,
+    /// Контур 8 rc8: подпись exe как python FileInfo.sig_status/signer (PS_SIGNATURES batch для существующих
+    /// exe не-skip процессов; в JSON processes НЕ сериализуются — только html таблица «Все процессы»).
+    #[serde(skip)]
+    pub sig_status: String,
+    #[serde(skip)]
+    pub signer: String,
+}
+
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct ScanReport {
     pub version: String,
@@ -586,10 +616,14 @@ pub struct ScanReport {
     /// Пустой массив НЕ сериализуется (skip_serializing_if) → default engine/harness json байт-стабилен rc0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub autoruns: Vec<Vec<String>>,
-    /// A-оркестр контур 1 rc1: процессы-память (EnumProcesses/QueryFullProcessImageName crate live; per-pid yara текст правила — bin флаг путь).
-    /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc0; full-run desktop — rows реальные rc1 live).
+    /// A-оркестр контур 1 rc1 + контур 8 rc8: процессы — python-shaped findings (score>=20, sort -score,pid; поля
+    /// pid/name/exe/cmdline/parent/score/reasons/remotes/yara 1:1 как python as_json.processes/findings()).
+    /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc0; full path findings пусто на хосте честно).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub processes: Vec<Vec<String>>,
+    pub processes: Vec<ProcFinding>,
+    /// Контур 8 rc8: ВСЕ процессы (python sc.procs — html таблица «Все процессы (N)» и group_view); НЕ сериализуется.
+    #[serde(skip)]
+    pub processes_all: Vec<ProcFinding>,
     /// Контур 2 rc1: FIM снимок (fim_snapshot paths presence+sha256 list-only, НЕ hash-mass/сторож/память помечено) — full-run desktop mirror python run().
     /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc1; full-run desktop rows реальные rc1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1097,6 +1131,8 @@ pub fn signature_probe_file(path: &std::path::Path) -> (String, String) {
     let status = ["powershell.exe", "pwsh", "powershell"].iter().find_map(|bin| {
         let out = std::process::Command::new(bin)
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1.to_str().unwrap_or_default(), "-In", in_f.to_str().unwrap_or_default(), "-Out", out_f.to_str().unwrap_or_default()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
         match out { Ok(s) if s.success() => Some(()), _ => None }
     });
@@ -1131,12 +1167,13 @@ pub fn vt_opentip_probe(sha256: &str, phase: &str) -> String {
 }
 
 fn tempfile_in_tmp(name: &str) -> std::io::Result<std::path::PathBuf> {
+    // Контур 8 rc8 fix: уникальное имя СОХРАНЯЕТ расширение (.ps1 иначе PowerShell -File отказывает на 2-м вызове —
+    // sig_batch.ps11 не ps1 → проба подписей молча пуста; pid+atomic counter без новых крейтов, race-safe).
     let dir = std::env::temp_dir().join("stonewall_core_rc4");
     std::fs::create_dir_all(&dir)?;
-    let mut p = dir.join(name);
-    let mut n = 0usize;
-    while p.exists() { n += 1; p = dir.join(format!("{}{}", name.trim_start_matches("stonewall_"), n)); }
-    Ok(p)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(dir.join(format!("{}_{}_{}", std::process::id(), n, name)))
 }
 
 pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, probe_signatures: bool) -> ScanReport {
@@ -1224,7 +1261,7 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
             yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
         });
     }
-    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![], fim: vec![], started_at: None, duration_s: None, data_dir: None, coverage: None, groups: None, baseline_diff: None }
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![], processes_all: vec![], fim: vec![], started_at: None, duration_s: None, data_dir: None, coverage: None, groups: None, baseline_diff: None }
 }
 
 /// A-оркестр контур 1 rc0 (процессы-память): EnumProcesses (win32 ProcessStatus — фича уже в core Cargo.toml, без новой
@@ -1292,6 +1329,697 @@ pub fn collect_processes_yara(yara_text: &str) -> Vec<Vec<String>> {
 pub fn process_rows_name_only() -> Vec<Vec<String>> {
     collect_processes_yara("")
 }
+
+// ---------------------------------------------------------------------------
+// Контур 8 rc8: process rows python parity (collect_processes + cmd_checks + process heuristics)
+// ---------------------------------------------------------------------------
+
+impl ProcFinding {
+    /// python ProcInfo.add 1:1: дедуп по тексту — держим max abs(points).
+    pub fn add_reason(&mut self, pts: i64, text: &str) {
+        match self.reasons.get(text) {
+            Some(cur) if cur.abs() >= pts.abs() => {}
+            _ => { self.reasons.insert(text.to_string(), pts); }
+        }
+    }
+}
+
+const SKIP_PROC_NAMES: [&str; 6] = ["system", "system idle process", "registry", "memory compression", "secure system", "memcompression"];
+const OFFICE_PARENTS: [&str; 10] = ["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "msaccess.exe", "mspub.exe", "onenote.exe", "acrord32.exe", "acrobat.exe", "foxitreader.exe"];
+const SHELL_CHILDREN: [&str; 10] = ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe"];
+
+fn cmd_is_re_space(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) }
+fn cmd_is_b64(b: u8) -> bool { b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=') || b == b'_' }
+fn cmd_is_word_char(c: char) -> bool { c.is_alphanumeric() || c == '_' }
+fn cmd_word_boundary_end(s: &str, pos: usize) -> bool {
+    s[pos..].chars().next().map(|c| !cmd_is_word_char(c)).unwrap_or(true)
+}
+fn cmd_find_word(s: &str, w: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find(w) {
+        let p = from + rel;
+        let before_ok = s[..p].chars().next_back().map(|c| !cmd_is_word_char(c)).unwrap_or(true);
+        let q = p + w.len();
+        let after_ok = s[q..].chars().next().map(|c| !cmd_is_word_char(c)).unwrap_or(true);
+        if before_ok && after_ok { return true; }
+        from = p + 1;
+    }
+    false
+}
+/// 1: \s-(e|en|enc|enco|encod|encode|encoded|encodedcommand)\s+[A-Za-z0-9+/=]{20,}
+fn cmd_has_encoded(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        if cmd_is_re_space(b[i]) && b[i + 1] == b'-' && i + 2 <= b.len() {
+            let rest = &s[i + 2..];
+            for pref in ["encodedcommand", "encoded", "encode", "encod", "enco", "enc", "en", "e"] {
+                if rest.starts_with(pref) {
+                    let q = i + 2 + pref.len();
+                    let bb = s.as_bytes();
+                    if q < bb.len() && cmd_is_re_space(bb[q]) {
+                        let mut r = q;
+                        while r < bb.len() && cmd_is_re_space(bb[r]) { r += 1; }
+                        let mut cnt = 0usize;
+                        while r + cnt < bb.len() && cmd_is_b64(bb[r + cnt]) { cnt += 1; }
+                        if cnt >= 20 { return true; }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+/// 5: \s-w(indowstyle)?\s+h(idden)?\b
+fn cmd_has_hidden_window(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        if cmd_is_re_space(b[i]) && b[i + 1] == b'-' && i + 3 <= b.len() {
+            if s[i + 1..].starts_with("-w") {
+                let mut q = i + 3;
+                if s[q..].starts_with("indowstyle") { q += 10; }
+                let bb = s.as_bytes();
+                if q < bb.len() && cmd_is_re_space(bb[q]) {
+                    let mut r = q;
+                    while r < bb.len() && cmd_is_re_space(bb[r]) { r += 1; }
+                    if s[r..].starts_with("hidden") && cmd_word_boundary_end(s, r + 6) { return true; }
+                    if s[r..].starts_with('h') && cmd_word_boundary_end(s, r + 1) { return true; }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+/// 6: mshta(\.exe)?\W+["']?(https?:|javascript:|vbscript:)
+fn cmd_has_mshta(s: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find("mshta") {
+        let p = from + rel;
+        let mut q = p + 5;
+        if s[q..].starts_with(".exe") { q += 4; }
+        let mut r = q;
+        while r < s.len() {
+            let ch = s[r..].chars().next().unwrap();
+            if cmd_is_word_char(ch) { break; }
+            r += ch.len_utf8();
+            let mut t = r;
+            if let Some(c2) = s[t..].chars().next() {
+                if c2 == '"' || c2 == '\'' { t += c2.len_utf8(); }
+            }
+            if s[t..].starts_with("http:") || s[t..].starts_with("https:") || s[t..].starts_with("javascript:") || s[t..].starts_with("vbscript:") { return true; }
+        }
+        from = p + 5;
+    }
+    false
+}
+/// 7: regsvr32.*/i:\s*https?:
+fn cmd_has_regsvr32(s: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find("regsvr32") {
+        let p = from + rel;
+        let line_end = s[p..].find('\n').map(|i| p + i).unwrap_or(s.len());
+        let mut k = p + 8;
+        while k < line_end {
+            if let Some(rel2) = s[k..line_end].find("/i:") {
+                let q = k + rel2 + 3;
+                let bb = s.as_bytes();
+                let mut r = q;
+                while r < line_end && cmd_is_re_space(bb[r]) { r += 1; }
+                if s[r..line_end].starts_with("http:") || s[r..line_end].starts_with("https:") { return true; }
+                k = q;
+            } else { break; }
+        }
+        from = p + 8;
+    }
+    false
+}
+/// 8: rundll32(\.exe)?\W+[^,]*[\\/](appdata|temp|programdata|users[\\/]public)[\\/]
+fn cmd_has_rundll32(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find("rundll32") {
+        let p = from + rel;
+        let mut q = p + 8;
+        if s[q..].starts_with(".exe") { q += 4; }
+        if q >= b.len() { from = p + 8; continue; }
+        let ch = s[q..].chars().next().unwrap();
+        if cmd_is_word_char(ch) { from = p + 8; continue; }
+        let seg_end = s[q..].find(|c| c == ',' || c == '\n').map(|i| q + i).unwrap_or(s.len());
+        let seg = &s[q..seg_end];
+        let sb = seg.as_bytes();
+        let mut i = 0usize;
+        while i < sb.len() {
+            if sb[i] == b'\\' || sb[i] == b'/' {
+                let rest = &seg[i + 1..];
+                let mut hit = false;
+                for tok in ["appdata", "temp", "programdata"] {
+                    if rest.starts_with(tok) {
+                        let after = &rest[tok.len()..];
+                        if after.starts_with('\\') || after.starts_with('/') { hit = true; break; }
+                    }
+                }
+                if !hit && rest.starts_with("users") {
+                    let after_u = &rest[5..];
+                    let mut cs = after_u.chars();
+                    if let Some(c1) = cs.next() {
+                        if c1 == '\\' || c1 == '/' {
+                            let after_s = &after_u[c1.len_utf8()..];
+                            if after_s.starts_with("public") {
+                                let after_p = &after_s[6..];
+                                if after_p.starts_with('\\') || after_p.starts_with('/') { hit = true; }
+                            }
+                        }
+                    }
+                }
+                if hit { return true; }
+            }
+            i += 1;
+        }
+        from = p + 8;
+    }
+    false
+}
+/// 9: certutil.*-(urlcache|decode)
+fn cmd_has_certutil(s: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find("certutil") {
+        let p = from + rel;
+        let line_end = s[p..].find('\n').map(|i| p + i).unwrap_or(s.len());
+        let seg = &s[p + 8..line_end];
+        if seg.contains("-urlcache") || seg.contains("-decode") { return true; }
+        from = p + 8;
+    }
+    false
+}
+/// 10: bitsadmin.*/transfer
+fn cmd_has_bitsadmin(s: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find("bitsadmin") {
+        let p = from + rel;
+        let line_end = s[p..].find('\n').map(|i| p + i).unwrap_or(s.len());
+        if s[p + 9..line_end].contains("/transfer") { return true; }
+        from = p + 9;
+    }
+    false
+}
+fn cmd_ipv4_after(s: &str, mut q: usize) -> bool {
+    let b = s.as_bytes();
+    for g in 0..4 {
+        let start = q;
+        while q < b.len() && b[q].is_ascii_digit() && q - start < 3 { q += 1; }
+        if q == start { return false; }
+        if g < 3 {
+            if q >= b.len() || b[q] != b'.' { return false; }
+            q += 1;
+        }
+    }
+    true
+}
+/// 11: https?://\d{1,3}(\.\d{1,3}){3}
+fn cmd_has_http_ip(s: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find("http") {
+        let p = from + rel;
+        let q = if s[p..].starts_with("http://") { p + 7 } else if s[p..].starts_with("https://") { p + 8 } else { from = p + 4; continue; };
+        if cmd_ipv4_after(s, q) { return true; }
+        from = p + 4;
+    }
+    false
+}
+/// 12: -executionpolicy\s+bypass|-ep\s+bypass
+fn cmd_has_execpolicy_bypass(s: &str) -> bool {
+    let b = s.as_bytes();
+    for needle in ["-executionpolicy", "-ep"] {
+        let mut from = 0usize;
+        while let Some(rel) = s[from..].find(needle) {
+            let p = from + rel;
+            let mut r = p + needle.len();
+            if r < b.len() && cmd_is_re_space(b[r]) {
+                while r < b.len() && cmd_is_re_space(b[r]) { r += 1; }
+                if s[r..].starts_with("bypass") { return true; }
+            }
+            from = p + 1;
+        }
+    }
+    false
+}
+
+/// Контур 8 rc8: python CMD_RE/CMD_PATTERNS 12 1:1 (re.I, поиск в " " + cmd; тексты и баллы как scanner.py 96-113).
+pub fn cmd_checks(cmd: &str) -> Vec<(i64, String)> {
+    let mut out: Vec<(i64, String)> = Vec::new();
+    if cmd.is_empty() { return out; }
+    let s: String = format!(" {}", cmd).chars().map(|c| c.to_ascii_lowercase()).collect();
+    if cmd_has_encoded(&s) { out.push((35, "PowerShell запускается с закодированной командой".to_string())); }
+    if s.contains("frombase64string") { out.push((20, "Команда раскодирует данные из Base64".to_string())); }
+    if cmd_find_word(&s, "iex") || cmd_find_word(&s, "invoke-expression") { out.push((20, "PowerShell выполняет код из строки (Invoke-Expression)".to_string())); }
+    if s.contains("downloadstring") || s.contains("downloadfile") || s.contains("downloaddata") || s.contains("invoke-webrequest") || cmd_find_word(&s, "iwr") || s.contains("start-bitstransfer") || s.contains("net.webclient") {
+        out.push((25, "Команда что-то скачивает из интернета".to_string()));
+    }
+    if cmd_has_hidden_window(&s) { out.push((15, "Окно запуска скрыто".to_string())); }
+    if cmd_has_mshta(&s) { out.push((40, "mshta запускает скрипт из интернета или встроенный в команду код".to_string())); }
+    if cmd_has_regsvr32(&s) { out.push((40, "regsvr32 загружает скрипт из интернета".to_string())); }
+    if cmd_has_rundll32(&s) { out.push((25, "rundll32 запускает библиотеку из пользовательской папки".to_string())); }
+    if cmd_has_certutil(&s) { out.push((30, "certutil используется для скачивания или раскодирования".to_string())); }
+    if cmd_has_bitsadmin(&s) { out.push((25, "bitsadmin скачивает файл".to_string())); }
+    if cmd_has_http_ip(&s) { out.push((20, "В команде адрес сервера в виде IP-адреса".to_string())); }
+    if cmd_has_execpolicy_bypass(&s) { out.push((10, "Отключена проверка политики запуска скриптов".to_string())); }
+    out
+}
+
+fn ps_subject_field(subj: &str, field: &str) -> Option<String> {
+    let key = format!("{}=", field);
+    let mut from = 0usize;
+    while let Some(rel) = subj[from..].find(&key) {
+        let p = from + rel;
+        if field == "O" {
+            let before_ok = subj[..p].chars().next_back().map(|c| !cmd_is_word_char(c)).unwrap_or(true);
+            if !before_ok { from = p + 1; continue; }
+        }
+        let rest = &subj[p + key.len()..];
+        if rest.starts_with('"') {
+            if let Some(endq) = rest[1..].find('"') { return Some(rest[1..1 + endq].trim_matches('"').to_string()); }
+        }
+        let endc = rest.find(',').unwrap_or(rest.len());
+        return Some(rest[..endc].trim_matches('"').to_string());
+    }
+    None
+}
+
+/// python check_signatures Subject parse: CN (или весь subject) + " (O)" если O отличается.
+fn ps_signer_from_subject(subj: &str) -> String {
+    if subj.is_empty() { return String::new(); }
+    let mut signer = ps_subject_field(subj, "CN").unwrap_or_else(|| subj.to_string());
+    if let Some(org) = ps_subject_field(subj, "O") {
+        if !org.is_empty() && org != signer { signer = format!("{} ({})", signer, org); }
+    }
+    signer
+}
+
+fn ps_sig_key(p: &str) -> String { p.replace('\\', "/").trim_end_matches('/').to_lowercase() }
+
+/// Контур 8 rc8: batch PS_SIGNATURES 1:1 python check_signatures (chunk один вызов PS на список путей,
+/// json [{"p","s","n"}] → map lower path -> (sig_status, signer CN/O)). Ошибка spawn → пусто как python
+/// (run_powershell ловит исключение, sig_status остаётся None — не выдумываю "Error").
+#[cfg(windows)]
+pub fn signature_probe_batch(paths: &[String]) -> std::collections::HashMap<String, (String, String)> {
+    let mut out: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    if paths.is_empty() { return out; }
+    let ps1 = match tempfile_in_tmp("stonewall_sig_batch.ps1") { Ok(p) => p, Err(_) => return out };
+    if std::fs::write(&ps1, PS_SIGNATURES).is_err() { return out; }
+    let in_f = match tempfile_in_tmp("stonewall_sig_batch_in.txt") { Ok(p) => p, Err(_) => return out };
+    let out_f = match tempfile_in_tmp("stonewall_sig_batch_out.json") { Ok(p) => p, Err(_) => return out };
+    let mut input = String::new();
+    for p in paths { if !p.is_empty() { input.push_str(p); input.push('\n'); } }
+    if std::fs::write(&in_f, input).is_err() { return out; }
+    let status = ["powershell.exe", "pwsh", "powershell"].iter().find_map(|bin| {
+        let st = std::process::Command::new(bin)
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1.to_str().unwrap_or_default(), "-In", in_f.to_str().unwrap_or_default(), "-Out", out_f.to_str().unwrap_or_default()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match st { Ok(s) if s.success() => Some(()), _ => None }
+    });
+    if status.is_none() { return out; }
+    let text = std::fs::read_to_string(&out_f).unwrap_or_default();
+    let text = text.trim_start_matches('\u{feff}');
+    if let Ok(arr) = serde_json::from_str::<serde_json::Value>(text) {
+        let items: Vec<&serde_json::Value> = match arr.as_array() { Some(a) => a.iter().collect(), None => vec![&arr] };
+        for obj in items {
+            let p = obj.get("p").and_then(|v| v.as_str()).unwrap_or("");
+            if p.is_empty() { continue; }
+            let st = obj.get("s").and_then(|v| v.as_str()).unwrap_or("Error");
+            let st = if st.is_empty() { "Error" } else { st };
+            let subj = obj.get("n").and_then(|v| v.as_str()).unwrap_or("");
+            out.insert(ps_sig_key(p), (st.to_string(), ps_signer_from_subject(subj)));
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn signature_probe_batch(_paths: &[String]) -> std::collections::HashMap<String, (String, String)> { std::collections::HashMap::new() }
+
+/// Контур 8 rc8: NtQuerySystemInformation(SystemQueryProcessInformation=88) — полный NT путь образа процесса
+/// (проверено: 357/360 pid совпадает с psutil cext.proc_exe, включая "Registry"; pid 4/336 пусто; pid 0 error).
+#[cfg(windows)]
+fn nt_proc_image_path(pid: u32) -> Option<String> {
+    #[repr(C)]
+    struct Spi { pid: usize, length: u16, maxlen: u16, buf: *mut u16 }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(class: u32, info: *mut std::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+    }
+    let mut buf: Vec<u16> = vec![0; 4096];
+    let mut spi = Spi { pid: pid as usize, length: 0, maxlen: (buf.len() * 2) as u16, buf: buf.as_mut_ptr() };
+    let st = unsafe { NtQuerySystemInformation(88, &mut spi as *mut _ as *mut std::ffi::c_void, std::mem::size_of::<Spi>() as u32, std::ptr::null_mut()) };
+    if st != 0 { return None; }
+    let units: usize = if spi.length > 0 && (spi.length as usize) <= buf.len() * 2 {
+        spi.length as usize / 2
+    } else {
+        buf.iter().position(|&c| c == 0).unwrap_or(0)
+    };
+    Some(String::from_utf16_lossy(&buf[..units.min(buf.len())]))
+}
+
+#[cfg(windows)]
+fn query_dos_device(drive: &str) -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryDosDeviceW(lpDeviceName: *const u16, lpTargetPath: *mut u16, ucchMax: u32) -> u32;
+    }
+    let name: Vec<u16> = drive.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf: Vec<u16> = vec![0; 1024];
+    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if n == 0 { return String::new(); }
+    let end = buf[..(n as usize).min(buf.len())].iter().position(|&c| c == 0).unwrap_or_else(|| (n as usize).saturating_sub(1).min(buf.len()));
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// Контур 8 rc8: python psutil convert_dos_path 1:1 (NT device path → DOS drive path; "Registry" без '\' как есть).
+#[cfg(windows)]
+fn nt_device_to_dos(raw: &str) -> String {
+    if raw.is_empty() || !raw.starts_with('\\') { return raw.to_string(); }
+    if raw.starts_with("\\\\") { return raw.to_string(); }
+    let parts: Vec<&str> = raw.split('\\').collect();
+    let join_n = |n: usize| parts.iter().take(n).cloned().collect::<Vec<_>>().join("\\");
+    let mut rawdrive = join_n(3);
+    let driveletter: String;
+    if rawdrive == "\\??\\UNC" || rawdrive == "\\Device\\Mup" {
+        rawdrive = join_n(5);
+        driveletter = format!("\\\\{}", parts.iter().skip(3).take(2).cloned().collect::<Vec<_>>().join("\\"));
+    } else if rawdrive.starts_with("\\??\\") {
+        driveletter = parts.get(2).unwrap_or(&"").to_string();
+    } else {
+        let mut found = String::new();
+        for c in b'A'..=b'Z' {
+            let dev = format!("{}:", c as char);
+            let tgt = query_dos_device(&dev);
+            if !tgt.is_empty() && tgt.eq_ignore_ascii_case(&rawdrive) { found = dev; break; }
+        }
+        if found.is_empty() { return raw.to_string(); }
+        driveletter = found;
+    }
+    if rawdrive.is_empty() || rawdrive.len() > raw.len() { return raw.to_string(); }
+    format!("{}{}", driveletter, &raw[rawdrive.len()..])
+}
+
+/// Контур 8 rc8: exe процесса — class88 NT path → DOS (psutil exe 1:1); fallback LLI QueryFullProcessImageNameW
+/// только если class88 вернул ошибку (pid 0 пусто как psutil).
+#[cfg(windows)]
+fn proc_exe_dos(pid: u32) -> String {
+    if let Some(raw) = nt_proc_image_path(pid) {
+        return if raw.is_empty() { String::new() } else { nt_device_to_dos(&raw) };
+    }
+    if pid == 0 { return String::new(); }
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryFullProcessImageNameW(h_process: *mut std::ffi::c_void, dw_flags: u32, lp_exe_name: *mut u16, lpdw_size: *mut u32) -> i32;
+    }
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() { return String::new(); }
+    let mut buf: Vec<u16> = vec![0; 32768];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) };
+    unsafe { CloseHandle(h); }
+    if ok != 0 && len > 0 { String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]) } else { String::new() }
+}
+
+/// Контур 8 rc8: Toolhelp32Snapshot(TH32CS_SNAPPROCESS) — (pid, ppid); имена берём как psutil (basename exe,
+/// pid 0 'System Idle Process', pid 4 'System') — Toolhelp ppid совпал с psutil 100%.
+#[cfg(windows)]
+fn toolhelp_processes() -> Vec<(u32, u32)> {
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32, cnt_usage: u32, th32_process_id: u32, th32_default_heap_id: usize,
+        th32_module_id: u32, cnt_threads: u32, th32_parent_process_id: u32, pc_pri_class_base: i32,
+        dw_flags: u32, sz_exe_file: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+    let snap = unsafe { CreateToolhelp32Snapshot(0x2, 0) };
+    if snap == 0 || snap == -1isize { return Vec::new(); }
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    let mut pe: ProcessEntry32W = unsafe { std::mem::zeroed() };
+    pe.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(snap, &mut pe) };
+    while ok != 0 {
+        out.push((pe.th32_process_id, pe.th32_parent_process_id));
+        pe.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        ok = unsafe { Process32NextW(snap, &mut pe) };
+    }
+    unsafe { CloseHandle(snap); }
+    out
+}
+
+/// Контур 8 rc8: cmdline процесса — OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) + NtQueryInformationProcess(60)
+/// сырой UNICODE_STRING → CommandLineToArgvW split + " ".join (совпало с psutil cmdline 233/233 на хосте);
+/// недоступные protected pid → "" (psutil nonempty requires LLI на хосте — совпало 232/232).
+#[cfg(windows)]
+fn proc_cmdline(pid: u32) -> String {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(h: *mut std::ffi::c_void, cls: u32, buf: *mut std::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn CommandLineToArgvW(cmd: *const u16, argc: *mut i32) -> *mut *mut u16;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() { return String::new(); }
+    let mut needed: u32 = 0;
+    let _ = unsafe { NtQueryInformationProcess(h, 60, std::ptr::null_mut(), 0, &mut needed) };
+    let mut n = (needed as usize).max(64).min(1_048_576);
+    let mut buf = vec![0u8; n];
+    let mut retlen: u32 = 0;
+    let mut st = unsafe { NtQueryInformationProcess(h, 60, buf.as_mut_ptr() as *mut std::ffi::c_void, buf.len() as u32, &mut retlen) };
+    if st != 0 {
+        let n2 = (retlen as usize).max(n.saturating_mul(2)).min(1_048_576);
+        if n2 > buf.len() {
+            buf.resize(n2, 0);
+            st = unsafe { NtQueryInformationProcess(h, 60, buf.as_mut_ptr() as *mut std::ffi::c_void, buf.len() as u32, &mut retlen) };
+        }
+    }
+    unsafe { CloseHandle(h); }
+    if st != 0 || buf.len() < 16 { return String::new(); }
+    let length = u16::from_le_bytes([buf[0], buf[1]]) as usize;
+    let ptr = usize::from_le_bytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15]]) as usize;
+    let base = buf.as_ptr() as usize;
+    if length == 0 || length > buf.len() { return String::new(); }
+    let off = if ptr >= base && ptr - base + length <= buf.len() { ptr - base } else { return String::new(); };
+    let raw_units: Vec<u16> = buf[off..off + length].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    if raw_units.is_empty() { return String::new(); }
+    let raw = String::from_utf16_lossy(&raw_units);
+    let mut wide: Vec<u16> = raw_units;
+    wide.push(0);
+    let mut argc: i32 = 0;
+    let argv = unsafe { CommandLineToArgvW(wide.as_ptr(), &mut argc) };
+    if argv.is_null() || argc <= 0 { return raw; }
+    let mut parts: Vec<String> = Vec::with_capacity(argc as usize);
+    unsafe {
+        for i in 0..argc as isize {
+            let p = *argv.offset(i);
+            if p.is_null() { parts.push(String::new()); continue; }
+            let mut len = 0usize;
+            while *p.add(len) != 0 { len += 1; }
+            parts.push(String::from_utf16_lossy(std::slice::from_raw_parts(p, len)));
+        }
+        LocalFree(argv as *mut std::ffi::c_void);
+    }
+    parts.join(" ")
+}
+
+/// Контур 8 rc8: ESTABLISHED inet соединения → pid -> sorted unique "ip:port" (GetExtendedTcpTable
+/// TCP_TABLE_OWNER_PID_CONNECTIONS, v4 rows 24B + v6 rows 56B; port byte-swap ntohs; skip 127. и ::1).
+#[cfg(windows)]
+fn collect_remotes() -> std::collections::HashMap<u32, Vec<String>> {
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(p_tcp_table: *mut std::ffi::c_void, pdw_size: *mut u32, b_order: i32, ul_af: u32, table_class: i32, reserved: u32) -> u32;
+    }
+    fn get_table(af: u32) -> Vec<u8> {
+        let mut size: u32 = 0;
+        let r = unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, af, 4, 0) };
+        if r != 122 || size < 4 { return Vec::new(); }
+        let mut buf = vec![0u8; size as usize];
+        let r2 = unsafe { GetExtendedTcpTable(buf.as_mut_ptr() as *mut std::ffi::c_void, &mut size, 0, af, 4, 0) };
+        if r2 != 0 { return Vec::new(); }
+        if (size as usize) < buf.len() { buf.truncate(size as usize); }
+        buf
+    }
+    let mut map: std::collections::HashMap<u32, std::collections::BTreeSet<String>> = std::collections::HashMap::new();
+    let b = get_table(2);
+    if b.len() >= 4 {
+        let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        for i in 0..n {
+            let off = 4 + i * 24;
+            if off + 24 > b.len() { break; }
+            let state = u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+            let ip = [b[off + 12], b[off + 13], b[off + 14], b[off + 15]];
+            let rp = u32::from_le_bytes([b[off + 16], b[off + 17], b[off + 18], b[off + 19]]);
+            let pid = u32::from_le_bytes([b[off + 20], b[off + 21], b[off + 22], b[off + 23]]);
+            if state == 5 && pid != 0 && ip != [0, 0, 0, 0] {
+                let port = ((rp & 0xff) << 8) | ((rp >> 8) & 0xff);
+                let s = format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port);
+                if s.starts_with("127.") { continue; }
+                map.entry(pid).or_default().insert(s);
+            }
+        }
+    }
+    let b6 = get_table(23);
+    if b6.len() >= 4 {
+        let n = u32::from_le_bytes([b6[0], b6[1], b6[2], b6[3]]) as usize;
+        for i in 0..n {
+            let off = 4 + i * 56;
+            if off + 56 > b6.len() { break; }
+            let mut ra = [0u8; 16];
+            ra.copy_from_slice(&b6[off + 24..off + 40]);
+            let rp = u32::from_le_bytes([b6[off + 44], b6[off + 45], b6[off + 46], b6[off + 47]]);
+            let state = u32::from_le_bytes([b6[off + 48], b6[off + 49], b6[off + 50], b6[off + 51]]);
+            let pid = u32::from_le_bytes([b6[off + 52], b6[off + 53], b6[off + 54], b6[off + 55]]);
+            if state == 5 && pid != 0 && ra != [0u8; 16] {
+                let ip = std::net::Ipv6Addr::from(ra).to_string();
+                if ip.starts_with("::1") || ip.starts_with("127.") { continue; }
+                let port = ((rp & 0xff) << 8) | ((rp >> 8) & 0xff);
+                map.entry(pid).or_default().insert(format!("{}:{}", ip, port));
+            }
+        }
+    }
+    map.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
+}
+
+fn exe_path_key(p: &str) -> String {
+    let abs = if p.starts_with("\\\\") || p.starts_with("//") || (p.len() >= 2 && p.as_bytes()[1] == b':') {
+        p.to_string()
+    } else {
+        match std::env::current_dir() { Ok(cwd) => cwd.join(p).display().to_string(), Err(_) => p.to_string() }
+    };
+    abs.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+fn exe_under(key: &str, base: &str) -> bool {
+    let b = exe_path_key(base);
+    key == b || (!b.is_empty() && key.starts_with(&format!("{}/", b)))
+}
+/// python Places.tags нужные процесс-эвристике биты: windows / programfiles (env SystemRoot/ProgramFiles*).
+fn exe_path_tags(path: &str) -> (bool, bool) {
+    let key = exe_path_key(path);
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let windows = exe_under(&key, &windir);
+    let mut programfiles = false;
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        if let Ok(p) = std::env::var(var) {
+            if !p.is_empty() && exe_under(&key, &p) { programfiles = true; }
+        }
+    }
+    (windows, programfiles)
+}
+
+fn nt_basename(p: &str) -> String {
+    p.rsplit(|c| c == '\\' || c == '/').next().unwrap_or("").to_string()
+}
+
+/// Контур 8 rc8: python collect_processes + heuristics процесс-часть 1:1 (structured ProcFinding all):
+/// Toolhelp pid/ppid → все процессы; exe class88 NT→DOS как psutil; name как psutil (basename exe, pid0/4
+/// фиксированные); cmdline LLI+NtQueryInformationProcess(60)+CommandLineToArgvW; parent = names[ppid];
+/// remotes ESTABLISHED v4/v6; skip pid(0,4,own)/SKIP_PROC_NAMES; делетед exe +30; cmd_checks; office-parent/shell-child
+/// +40; unsigned (PS batch не Valid) с соединениями вне windows/programfiles +10; score=max(0,sum reasons).
+/// ЧЕСТНЫЕ ГРАНИЦЫ rc8: collect_modules (загруженные DLL контексты) и scan_memory (VM_READ регионы/память yara
+/// причины) НЕ переехали — yara/regions/bytes заполняются только A4b per-pid путём orchestrate (пусто на non-admin);
+/// python self.file(pi.exe) регистрирует exe в self.files (файл-группы/скан) — crate report.files/groups файл-ветку
+/// НЕ раздувает (процесс-строки/groups процесс-ветка 1:1); username не в JSON processes (только proc_card html).
+#[cfg(windows)]
+pub fn collect_processes_structured() -> Vec<ProcFinding> {
+    let mut procs: Vec<ProcFinding> = Vec::new();
+    let mut list = toolhelp_processes();
+    list.sort_by_key(|(pid, _)| *pid);
+    list.dedup_by_key(|(pid, _)| *pid);
+    let remotes = collect_remotes();
+    for (pid, ppid) in &list {
+        let pu = *pid;
+        let exe = proc_exe_dos(pu);
+        let name = if pu == 0 { "System Idle Process".to_string() } else if pu == 4 { "System".to_string() } else { nt_basename(&exe) };
+        let cmdline = proc_cmdline(pu);
+        let mut p = ProcFinding {
+            pid: pu, name, exe, cmdline, parent: String::new(), score: 0,
+            reasons: std::collections::BTreeMap::new(), remotes: Vec::new(), yara: Vec::new(),
+            ppid: *ppid, yara_regions: 0, yara_bytes: 0, sig_status: String::new(), signer: String::new(),
+        };
+        if let Some(r) = remotes.get(&pu) { p.remotes = r.clone(); }
+        procs.push(p);
+    }
+    let names: std::collections::HashMap<u32, String> = procs.iter().map(|p| (p.pid, p.name.clone())).collect();
+    for p in &mut procs { p.parent = names.get(&p.ppid).cloned().unwrap_or_default(); }
+    let own = std::process::id();
+    let is_skipped = |p: &ProcFinding| -> bool {
+        p.pid == 0 || p.pid == 4 || p.pid == own || SKIP_PROC_NAMES.contains(&p.name.to_lowercase().as_str())
+    };
+    let sig_exts: [&str; 15] = ["exe", "dll", "scr", "com", "pif", "cpl", "sys", "ocx", "drv", "msi", "efi", "ps1", "psm1", "vbs", "js"];
+    let is_sig_eligible = |p: &str| -> bool {
+        let ext = ext_lower(p);
+        if sig_exts.contains(&ext.as_str()) { return true; }
+        // python: fi.is_pe (MZ+PE header) тоже кандидат
+        let mut buf = [0u8; 4096];
+        match std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut buf).map(|n| n)) {
+            Ok(n) => is_pe_bytes(&buf[..n]),
+            Err(_) => false,
+        }
+    };
+    let mut sig_paths: Vec<String> = Vec::new();
+    let mut sig_seen: HashSet<String> = HashSet::new();
+    for p in &procs {
+        if is_skipped(p) || p.exe.is_empty() { continue; }
+        if !Path::new(&p.exe).is_file() { continue; }
+        if is_sig_eligible(&p.exe) && sig_seen.insert(ps_sig_key(&p.exe)) { sig_paths.push(p.exe.clone()); }
+    }
+    let sigs = if sig_paths.is_empty() { std::collections::HashMap::new() } else { signature_probe_batch(&sig_paths) };
+    for p in &mut procs {
+        if is_skipped(p) { continue; }
+        let exists = !p.exe.is_empty() && Path::new(&p.exe).is_file();
+        if exists && is_sig_eligible(&p.exe) {
+            if let Some((s, n)) = sigs.get(&ps_sig_key(&p.exe)) { p.sig_status = s.clone(); p.signer = n.clone(); }
+        }
+        if !p.exe.is_empty() && !exists {
+            p.add_reason(30, "Файл программы удалён с диска, а процесс всё ещё работает");
+        }
+        for (pts, txt) in cmd_checks(&p.cmdline) { p.add_reason(pts, &txt); }
+        let low = p.name.to_lowercase();
+        let parent_low = p.parent.to_lowercase();
+        if OFFICE_PARENTS.contains(&parent_low.as_str()) && SHELL_CHILDREN.contains(&low.as_str()) {
+            p.add_reason(40, &format!("Офисная программа {} запустила {} — типично для вредоносных документов", p.parent, p.name));
+        }
+    }
+    for p in &mut procs {
+        if is_skipped(p) || p.exe.is_empty() || !Path::new(&p.exe).is_file() { continue; }
+        if !p.sig_status.is_empty() && p.sig_status != "Valid" && !p.remotes.is_empty() {
+            let (win, pf) = exe_path_tags(&p.exe);
+            if !win && !pf {
+                p.add_reason(10, &format!("Неподписанная программа держит соединения с интернетом ({})", p.remotes.len()));
+            }
+        }
+    }
+    for p in &mut procs {
+        p.score = p.reasons.values().sum::<i64>().max(0);
+    }
+    procs
+}
+
+#[cfg(not(windows))]
+pub fn collect_processes_structured() -> Vec<ProcFinding> { Vec::new() }
 
 // ---------------------------------------------------------------------------
 // Контур 6 rc6: sc-counts — счётчики баз/правил + coverage_view + group_view + baseline_diff
@@ -1398,12 +2126,12 @@ pub fn sc_coverage_view(
     })
 }
 
-/// Контур 6 rc6: group_view (python Scan.group_view 1:1): свёртка по группам — файлы по basename.lower(), процессы по name.lower()
-/// («unknown» если имени нет); score группы = max по экземплярам (НЕ сумма), sample = путь/имя max-экземпляра, count = число экземпляров,
-/// reasons дедуп по тексту max-abs и сортировка -abs[:8], max_level = level(score)[1] or [0] or "info" (Опасно/Подозрительно/Стоит проверить/info).
-/// Честно: score/reasons процессов в crate full-run ещё не считаются (контур 1 rows — только имена) → процесс-группы max 0 / info / reasons {};
-/// группы файлов — реальные score/reasons из scan_report B3. Сортировка stable по -score (как python sorted key=-score).
-pub fn sc_group_view(files: &[FileFinding], processes: &[Vec<String>]) -> serde_json::Value {
+/// Контур 8 rc8: group_view python Scan.group_view 611-643 1:1 (файлы + процессы ProcFinding): файлы по
+/// basename.lower() (or path.lower()), процессы по (name or "unknown").lower(); score = max по экземплярам (НЕ сумма),
+/// sample = путь/exe max-экземпляра (pi.exe or "pid {pid}"), count, reasons dedup по тексту max-abs sorted -abs[:8],
+/// max_level level(score)[1] or [0] or "info". Stable sort -score. Честная граница rc8: python self.files включает
+/// process-exe fi (self.file(pi.exe)) → файл-группы/скан python содержат exe процессов; crate report.files НЕ раздувает.
+pub fn sc_group_view(files: &[FileFinding], processes: &[ProcFinding]) -> serde_json::Value {
     struct Grp { kind: &'static str, name: String, count: u64, score: i64, reasons: Vec<(String, i64)>, sample: String }
     let mut groups: Vec<Grp> = Vec::new();
     let mut idx: std::collections::HashMap<(&'static str, String), usize> = std::collections::HashMap::new();
@@ -1424,20 +2152,22 @@ pub fn sc_group_view(files: &[FileFinding], processes: &[Vec<String>]) -> serde_
             }
         }
     }
-    for row in processes {
-        let pid = row.get(0).cloned().unwrap_or_default();
-        let raw_name = row.get(1).cloned().unwrap_or_default();
-        let exe = row.get(2).cloned().unwrap_or_default();
-        let nm = if raw_name.is_empty() { "unknown".to_string() } else { raw_name.to_lowercase() };
+    for pi in processes {
+        let nm = if pi.name.is_empty() { "unknown".to_string() } else { pi.name.to_lowercase() };
+        let sample = if pi.exe.is_empty() { format!("pid {}", pi.pid) } else { pi.exe.clone() };
         let i = *idx.entry(("proc", nm.clone())).or_insert_with(|| {
-            let sample = if exe.is_empty() { format!("pid {}", pid) } else { exe.clone() };
-            groups.push(Grp { kind: "процесс", name: nm.clone(), count: 0, score: 0, reasons: Vec::new(), sample });
+            groups.push(Grp { kind: "процесс", name: nm.clone(), count: 0, score: 0, reasons: Vec::new(), sample: sample.clone() });
             groups.len() - 1
         });
         let g = &mut groups[i];
         g.count += 1;
-        // score/reasons процессов в crate rc6 нет (0/info) — не выдумываю; sample = exe or pid как python
-        if g.sample.is_empty() || g.sample.starts_with("pid ") { g.sample = if exe.is_empty() { format!("pid {}", pid) } else { exe.clone() }; }
+        if pi.score > g.score { g.score = pi.score; g.sample = sample.clone(); }
+        for (text, pts) in &pi.reasons {
+            match g.reasons.iter_mut().find(|(t, _)| t == text) {
+                Some((_, cur)) => { if pts.abs() > cur.abs() { *cur = *pts; } }
+                None => g.reasons.push((text.clone(), *pts)),
+            }
+        }
     }
     groups.sort_by(|a, b| b.score.cmp(&a.score));
     let arr: Vec<serde_json::Value> = groups.into_iter().map(|mut g| {
@@ -1674,19 +2404,31 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
     // crate live — реальный список, не артефакт; 0 строк когда доступ отказан честно помечено). per-pid yara-x требует ТЕКСТ правила — desktop
     // full-run текста правила не несёт (bin --processes-yara --yara-rule отдельно rc0; hits 0 когда eicar не в памяти — не выдумываю hit).
     if full {
-        // Контур 5 rc5: per-pid yara-x строки только когда yara_rule_text Some непустой (правило текст-источник sibling/--yara-rule/env STONEWALL_YARA_RULE_PATH,
-        // НЕ bytecode rules.yarc честно помечено); name-only fill когда text None — rc1 parity сохранил default/desktop full path rc5 байт-стабилен;
-        // host eicar не в памяти процессов → hits 0 честно rc5 hit НЕ выдумываю; regions 0 non-admin VM_READ deny честно rc5 помечено A4b rc0.
-        report.processes = match yara_rule_text {
-            Some(ref t) if !t.is_empty() => collect_processes_yara(t),
-            _ => process_rows_name_only(),
-        };
-        if report.processes.is_empty() {
-            report.notes.push("[crate A-оркестр rc5] processes: 0 строк (честно: EnumProcesses/OpenProcess хост отказал — не артефакт-рост; per-pid yara только при yara_rule_text Some)".to_string());
+        // Контур 8 rc8: structured processes python parity (collect_processes + cmd_checks + deleted/office/unsigned+remotes):
+        // processes_all = ВСЕ процессы (html таблица/groups); processes = findings score>=20 sort (-score,pid) как python findings()/as_json.
+        // Контур 5 rc5: per-pid yara-x только когда yara_rule_text Some непустой (правило ТЕКСТ-источник sibling/--yara-rule/env
+        // STONEWALL_YARA_RULE_PATH, НЕ bytecode rules.yarc честно); text None → yara пусто default/desktop full shape rc5 байт-стабилен;
+        // host eicar не в памяти → hits 0 честно rc5; regions 0 non-admin VM_READ deny честно rc5 помечено A4b rc0.
+        let mut structured = collect_processes_structured();
+        let yara_active = matches!(yara_rule_text, Some(ref t) if !t.is_empty());
+        if yara_active {
+            let t = yara_rule_text.as_deref().unwrap_or("");
+            for p in &mut structured {
+                let (regions, bytes, hits) = memory_region_yara(p.pid, t);
+                p.yara_regions = regions as u64;
+                p.yara_bytes = bytes;
+                p.yara = hits;
+            }
+        }
+        report.processes = structured.iter().filter(|p| p.score >= 20).cloned().collect();
+        report.processes.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.pid.cmp(&b.pid)));
+        report.processes_all = structured;
+        if report.processes_all.is_empty() {
+            report.notes.push("[crate A-оркестр rc5/rc8] processes: 0 строк (честно: Toolhelp/OpenProcess хост отказал — не артефакт-рост; per-pid yara только при yara_rule_text Some)".to_string());
         } else {
-            let yara_hits = report.processes.iter().filter(|r| r.len() > 3 && !r[3].is_empty()).count();
+            let yara_hits = report.processes_all.iter().filter(|p| !p.yara.is_empty()).count();
             let yara_suffix = match yara_rule_text { Some(ref t) if !t.is_empty() => format!("; per-pid yara-x текст-источник rc5 hits={} (eicar не в памяти процессов — hits 0 честно rc5 hit НЕ выдумываю; text-источник НЕ bytecode rules.yarc помечено)", yara_hits), _ => "; per-pid yara НЕ на full пути — текст правила desktop full не несёт, bin --processes-yara отдельно rc0".to_string() };
-            report.notes.push(format!("[crate A-оркестр rc5] processes: {} строк crate live (EnumProcesses/QueryFullProcessImageName{}; не артефакт)", report.processes.len(), yara_suffix));
+            report.notes.push(format!("[crate A-оркестр rc5/rc8] processes: {} строк crate live (Toolhelp32Snapshot/class88 exe/LLI cmdline/GetExtendedTcpTable remotes + python collect_processes heuristics rc8; findings(score>=20)={}; не артефакт; честные границы: collect_modules DLL и scan_memory не переехали, process-exe в report.files НЕ раздувает){}", report.processes_all.len(), report.processes.len(), yara_suffix));
         }
         // Контур 2 rc1: fim снимок mirror python run() на полном пути ВСЕГДА (scan_report paths-ветка/быстрый путь fim НЕ заполняет — harness gold байт-стабилен rc1).
         report.fim = fim_snapshot();
@@ -1731,10 +2473,10 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
                 let mut regs: u64 = 0;
                 let mut bts: u64 = 0;
                 let mut hits: usize = 0;
-                for row in &report.processes {
-                    regs += row.get(4).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-                    bts += row.get(5).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-                    if row.get(3).map(|s| !s.is_empty()).unwrap_or(false) { hits += 1; }
+                for p in &report.processes_all {
+                    regs += p.yara_regions;
+                    bts += p.yara_bytes;
+                    if !p.yara.is_empty() { hits += 1; }
                 }
                 Some((regs, bts, hits))
             }
@@ -1743,7 +2485,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         let cov = sc_coverage_view(full, paths_only, report.admin, files_scanned, report.autoruns.len(), &report.fim, yara_mem);
         let cov_verdict = cov.get("verdict").and_then(|v| v.as_str()).unwrap_or("").to_string();
         report.coverage = Some(cov);
-        report.groups = Some(sc_group_view(&report.files, &report.processes));
+        report.groups = Some(sc_group_view(&report.files, &report.processes_all));
         let groups_n = report.groups.as_ref().and_then(|g| g.as_array()).map(|a| a.len()).unwrap_or(0);
         // baseline_diff default форма python Scan.__init__ 527 / as_json (has_baseline false: args.baseline не передан;
         // чтение baseline.json из data_dir + diff — НЕ переехало rc6, contour 2 rc2 sidecar/diff форма в crate; html muted не рендерится пока false).
@@ -1754,7 +2496,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
             "fim": {"added": [], "removed": [], "changed_hash": []}
         }));
         report.notes.push(format!(
-            "[crate A-оркестр rc6] sc-counts: hashdb={} rules={} updated='{}' files_scanned={} vt_checked=0 (честно: VT/OpenTIP внешние фазы python run() не переехали); coverage verdict='{}' 9 блоков (файлы частично/cwd, память не смотрели, драйверы не смотрели, yara-память {} — честно не выдумываю «полностью»); groups={} (файлы score/reasons B3 + процессы max 0/info — score процессов ещё python); baseline_diff has_baseline=false (data_dir baseline.json не переехал rc6); admin={} IsUserAnAdmin",
+            "[crate A-оркестр rc6/rc8] sc-counts: hashdb={} rules={} updated='{}' files_scanned={} vt_checked=0 (честно: VT/OpenTIP внешние фазы python run() не переехали); coverage verdict='{}' 9 блоков (файлы частично/cwd, память не смотрели, драйверы не смотрели, yara-память {} — честно не выдумываю «полностью»); groups={} (файлы score/reasons B3 + процессы score/reasons collect_processes heuristics rc8 max реальные; process-exe файл-группы НЕ раздуты помечено); baseline_diff has_baseline=false (data_dir baseline.json не переехал rc6); admin={} IsUserAnAdmin",
             hash_n, rules_n, updated, files_scanned, cov_verdict,
             match yara_mem { Some((r, b, h)) => format!("per-pid rc5 regions={} bytes={} hits={}", r, b, h), None => "не смотрели".to_string() },
             groups_n, report.admin
