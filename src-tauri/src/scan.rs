@@ -45,6 +45,8 @@ pub struct ScanOptions {
     pub vt_limit: Option<u32>,
     #[serde(default)]
     pub paths: Vec<String>,
+    #[serde(default)]
+    pub paths_only: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -167,49 +169,34 @@ fn scan_blocking(
         *slot = None;
     }
 
-        if options.engine_bases == "rust" && !options.paths.is_empty() {
-        // Слайс A (оркестрация микро-шаг 1): когда движок rust И пути заданы явно (paths-only/fast —
-        // collect_* не нужны, пути даёт UI/CLI), desktop вызывает crate scan_report НАПРЯМУЮ
-        // (не спавнит python -m). Совпадает structurally с python scan_one/apply_yara (B/B2/B3 rc0):
-        // files[] path/score/level/reasons/sha256/size/yara/imphash — report::parse_report уже читает
-        // files[] тем же finding_from (harness drop additive keys → паритет rc0). Fallback python жив
-        // (engine_bases=py ИЛИ paths пуст — оркестрация run()/collect_* остаётся python до A2).
+        let mut command = if options.engine_bases == "rust" {
+        // Слайс A2c→desktop (микро-шаг 2 оркестрац. A): rust + (paths непуст ИЛИ fast/paths_only) →
+        // crate scan_report (когда paths пуст и fast/paths_only — сам собирает cwd через collect_files A2b,
+        // per-file B3; НЕ оркестрация run()/collect_* winreg/vt/fim/html — помечено A3/A4/F честно).
+        // Путь НЕ пустой артефакт: json пишется с files[] (crate per-file yara-x+imphash+name_reasons rc0),
+        // desktop parse_report читает files[] тем же finding_from (harness drop additive → паритет rc0).
+        // Fallback python ЖИВ: engine_bases=py ИЛИ (paths пуст И НЕ fast И НЕ paths_only) → spawn -m stonewall_scanner
+        // (оркестрация run()/collect_* остаётся python до A3 — честно помечено; НЕ выдумываю полный переезд тут).
         let c_paths: Vec<String> = options.paths.iter().map(|s| s.to_string()).collect();
-        let report = stonewall_core::scan_report(&data_dir, &c_paths, options.fast, false, options.incremental);
-        let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
-        let reports_dir = data_dir.join("reports");
-        let _ = std::fs::create_dir_all(&reports_dir);
-        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-        let json_path = reports_dir.join(format!("report_{stamp}.json"));
-        if let Err(e) = std::fs::write(&json_path, &json_text) {
-            return Err(format!("Не удалось записать отчёт crate: {e}"));
-        }
-        let log_tail: Vec<String> = vec!["[crate scan_report] per-file yara-x+imphash+name_reasons (B/B2/B3 rc0)".to_string()];
-        return Ok(report::parse_report(
-            &serde_json::from_str(&json_text).unwrap_or(serde_json::Value::Object(serde_json::Map::new())),
-            &json_path, 0, log_tail));
-    }
-    let mut command = if options.engine_bases == "rust" {
-        match setup::stonewall_core_exe("scan") {
-            Some(bin) if bin.is_file() => {
-                let mut c = std::process::Command::new(bin);
-                c.args(["scan", "--no-open", "--data-dir", &data_dir.to_string_lossy()]);
-                if options.fast { c.arg("--fast"); }
-                if options.full { c.arg("--full"); }
-                if options.memory { c.arg("--memory"); }
-                if options.incremental { c.arg("--incremental"); }
-                if options.offline { c.arg("--offline"); }
-                if options.no_memory { c.arg("--no-memory"); }
-                if options.no_vt { c.arg("--no-vt"); }
-                if options.no_opentip { c.arg("--no-opentip"); }
-                c
+        if !c_paths.is_empty() || options.fast || options.paths_only {
+            let report = stonewall_core::scan_report(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental);
+            let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+            let reports_dir = data_dir.join("reports");
+            let _ = std::fs::create_dir_all(&reports_dir);
+            let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+            let json_path = reports_dir.join(format!("report_{stamp}.json"));
+            if let Err(e) = std::fs::write(&json_path, &json_text) {
+                return Err(format!("Не удалось записать отчёт crate: {e}"));
             }
-            _ => {
-                let mut c = setup::new_command(&python.executable);
-                c.args(["-m", "stonewall_scanner", "scan", "--no-open"]);
-                c
-            }
+            let log_tail: Vec<String> = vec!["[crate scan_report] per-file yara-x+imphash+name_reasons (B/B2/B3 rc0); collect: crate A2c cwd when paths empty+fast/paths_only".to_string()];
+            return Ok(report::parse_report(
+                &serde_json::from_str(&json_text).unwrap_or(serde_json::Value::Object(serde_json::Map::new())),
+                &json_path, 0, log_tail));
         }
+        // rust, но paths пуст И не fast/paths_only → оркестрация нужна (collect_*/run()) — python fallback честно.
+        let mut c = setup::new_command(&python.executable);
+        c.args(["-m", "stonewall_scanner", "scan", "--no-open"]);
+        c
     } else {
         let mut c = setup::new_command(&python.executable);
         c.args(["-m", "stonewall_scanner", "scan", "--no-open"]);
@@ -217,9 +204,11 @@ fn scan_blocking(
     };
 
     // окружение: rust-бинарь читает STONEWALL_SCANNER_HOME (arg --data-dir главный), python — как раньше
-    if options.engine_bases == "rust" {
+    // (crate-путь A2c уже отдал json в data_dir/reports и вернулся до spawn — окружение не нужно для него;
+    //  ветка ниже только для python-fallback/spawn rust-бинаря когда оркестрация нужна)
+    if options.engine_bases == "rust" && (options.paths.is_empty() && !options.fast && !options.paths_only) {
         command.env("STONEWALL_SCANNER_HOME", &data_dir);
-    } else {
+    } else if options.engine_bases != "rust" {
         command.current_dir(&scanner_root);
         command.env("PYTHONPATH", &scanner_root);
         command.env("STONEWALL_SCANNER_HOME", &data_dir);
