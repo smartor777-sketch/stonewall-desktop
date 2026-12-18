@@ -67,6 +67,7 @@ def data_dir_source_text():
 DATA_DIR, DATA_DIR_SOURCE = _data_dir()
 DB_DIR = os.path.join(DATA_DIR, "db")
 RULES_DIR = os.path.join(DB_DIR, "rules")
+RULES_CUSTOM_DIR = os.path.join(DB_DIR, "rules_custom")
 LOCAL_RULES_DIR = os.path.join(DATA_DIR, "local_rules")
 HASHES_FILE = os.path.join(DB_DIR, "hashes.bin")
 COMPILED_RULES = os.path.join(DB_DIR, "rules.yarc")
@@ -210,7 +211,7 @@ def load_hashdb():
 
 def _rule_sources():
     sources = {}
-    for folder, prefix in ((BUILTIN_RULES_DIR, "builtin_"), (RULES_DIR, "db_"), (LOCAL_RULES_DIR, "local_")):
+    for folder, prefix in ((BUILTIN_RULES_DIR, "builtin_"), (RULES_DIR, "db_"), (LOCAL_RULES_DIR, "local_"), (RULES_CUSTOM_DIR, "custom_")):
         if not os.path.isdir(folder):
             continue
         for name in sorted(os.listdir(folder)):
