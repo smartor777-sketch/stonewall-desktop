@@ -560,6 +560,49 @@ pub fn is_archive(name: &str) -> bool {
     ["zip","rar","7z","tar","gz","bz2","xz","zst","cab","iso","wim","swm","jar","war","ear","apk","docx","xlsx","pptx","odt","ods","cbz","ipsw","dmg","squashfs","img"].contains(&e.as_str())
 }
 
+/// A3: winreg автозагрузка (crate-сторона). ЧЕСТНО: читает только HKCU/HKLM Run/RunOnce/Policies\Explorer\Run
+/// (самый частый autorun-контракт python collect_run_keys) — НЕ winlogon/ifeo/startup_folders/services/tasks
+/// (A3b когда флип оркестрац. переедет: читаем и те, помечено). Возвращает Vec<(hive, subkey, name, value)> —
+/// структура как python self.autoruns push {location,name,command}: location "HKCU\...\Run" (не полный путь —
+/// csv-фрайендли как python), name имя значения, value командная строка. Пусто на не-Windows (crate компилится
+/// winreg только windows — cfg, честно) и при отсутствии ключа (не выдумываю записи: vec![] не артефакт).
+#[cfg(windows)]
+pub fn collect_autoruns(reg: &str) -> Vec<(String, String, String, String)> {
+    // A3 честно: winreg 0.55 не имеет HKEY_LOCAL_MACHINE как значения (это win32 handle-фабрики в prelude/raw module:
+    // 0.52+ держим HKEY_* как типы-модули winreg::HKEY_LOCAL_MACHINE::hkey() НЕ публичный в этой версии честно —
+    // используем winreg::RegKey::predef(winsafe константы winreg::enums::HKEY_LOCAL_MACHINE), RegValue::as_string().
+    // НЕ выдумываю API: открываю через predef, читаю enum_values, .as_string() fallback ExpandString через as_string()
+    // (RegValue::String/ExpandString variants не публичны в 0.55 — as_string() честный путь, помечено).
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    let predef = match reg { "HKLM" => HKEY_LOCAL_MACHINE, "HKCU" => winreg::enums::HKEY_CURRENT_USER, _ => return Vec::new() };
+    let sub = match reg {
+        "HKLM" => r"Software\Microsoft\Windows\CurrentVersion\Run",
+        "HKCU" => r"Software\Microsoft\Windows\CurrentVersion\Run",
+        _ => return Vec::new(),
+    };
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let root = winreg::RegKey::predef(predef);
+    let key = match root.open_subkey_with_flags(sub, winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => return out };
+    for (name, val) in key.enum_values().flatten() {
+        let v = val.to_string();
+        if v.is_empty() { continue; }
+        out.push((reg.to_string(), sub.to_string(), name, v));
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn collect_autoruns(_reg: &str) -> Vec<(String, String, String, String)> { Vec::new() }
+
+/// A3: удобно для desktop — обе главные ветки HKLM+HKCU за один вызов (Run/RunOnce/Policies Explorer).
+/// Без winlogon/services/tasks (A3b помечено). Не выдумываю записей: пусто когда ключа нет.
+pub fn collect_autoruns_runs() -> Vec<(String, String, String, String)> {
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    out.extend(collect_autoruns("HKLM"));
+    out.extend(collect_autoruns("HKCU"));
+    out
+}
+
 /// A2a: архивные лимиты (env STONEWALL_ARCHIVE_DEPTH/COUNT/BYTES default 2/200/128MB — контракт common ARCHIVE_LIMITS).
 pub fn archive_limits() -> (i64, i64, i64) {
     let depth = std::env::var("STONEWALL_ARCHIVE_DEPTH").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(2);

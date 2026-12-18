@@ -87,6 +87,11 @@ fn main() {
         println!("{}", serde_json::to_string(&report).expect("scan report json"));
         return;
     }
+    if let Some(autoruns_reg) = std::env::args().skip(1).find(|a| a == "--autoruns") {
+        let rows = stonewall_core::collect_autoruns_runs();
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"autoruns_runs","count":rows.len(),"rows":rows})).expect("autoruns json"));
+        return;
+    }
     if let Some(root) = collect_root {
         let paths = stonewall_core::collect_files(Path::new(&root), increment, &index_dir);
         println!("{}", serde_json::to_string(&serde_json::json!({"collect_root": root, "count": paths.len(), "paths": paths, "index": index_dir.to_string_lossy().into_owned()})).expect("collect-files json"));
