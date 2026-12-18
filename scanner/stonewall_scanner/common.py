@@ -91,6 +91,39 @@ ARCHIVE_COUNT_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_COUNT", "200"))
 ARCHIVE_BYTES_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_BYTES", str(128 * 1024 * 1024)))
 ARCHIVE_LIMITS = {"depth": ARCHIVE_DEPTH_LIMIT, "count": ARCHIVE_COUNT_LIMIT, "bytes": ARCHIVE_BYTES_LIMIT}
 
+FIM_PATHS = ["{win}\\System32\\drivers\\etc\\hosts", "{win}\\System32\\sethc.exe", "{win}\\System32\\utilman.exe",
+             "{win}\\System32\\osk.exe", "{win}\\System32\\Magnify.exe", "{win}\\System32\\Narrator.exe",
+             "{win}\\System32\\amsi.dll", "{win}\\System32\\lsass.exe", "{win}\\System32\\winlogon.exe",
+             "{win}\\System32\\drivers\\ndis.sys", "{win}\\System32\\drivers\\beep.sys"]
+
+
+def sha256_file(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return ""
+
+
+def fim_snapshot(admin=False):
+    """Снимок защищённых путей (list-only presence+sha256, НЕ hash-mass, НЕ watcher, НЕ память).
+
+    lsass.exe/... — локатор пути (present/hash файла), не чтение памяти (граница слайса #10/RestartManager).
+    Возвращает [ {path, present, sha256, size, admin_readable} ].
+    """
+    out = []
+    windir = os.environ.get("SystemRoot", r"C:\Windows")
+    for tpl in FIM_PATHS:
+        p = tpl.replace("{win}", windir)
+        present = os.path.isfile(p)
+        out.append({"path": p, "present": present, "sha256": sha256_file(p) if present else "",
+                    "size": os.path.getsize(p) if present else 0,
+                    "admin_readable": bool(present and os.access(p, os.R_OK))})
+    return out
+
 
 def archive_info(path):
     """Архив-контейнер ли это (по расширению) — без вскрытия (контракт fx-этап)."""

@@ -523,7 +523,8 @@ class Scanner:
         self.procs = []
         self.autoruns = []
         self.notes = []
-        self.baseline_diff = {"has_baseline": False, "added": [], "removed": []}
+        self.baseline_diff = {"has_baseline": False, "added": [], "removed": [], "fim": {"added": [], "removed": [], "changed_hash": []}}
+        self.fim_snapshot = []
         self.stats = {"files_scanned": 0, "files_errors": 0, "files_cached": 0,
                       "dirs_scanned": 0, "dirs_skipped": 0,
                       "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0,
@@ -544,30 +545,50 @@ class Scanner:
     # -- служебное ----------------------------------------------------------
 
     def _baseline_diff(self, prev_path):
-        prev = {"autoruns": []}
+        prev = {"autoruns": [], "fim": []}
         try:
             if prev_path and os.path.isfile(prev_path):
-                with open(prev_path, encoding="utf-8") as f:
+                with open(prev_path, encoding="utf-8-sig") as f:
                     prev = json.load(f)
         except Exception:
-            prev = {"autoruns": []}
+            prev = {"autoruns": [], "fim": []}
         prev_set = {str(a).strip().lower() for a in (prev.get("autoruns") or [])}
         cur_set = [str(a).strip() for a in self.autoruns if str(a).strip()]
         cur_l = {a.lower(): a for a in cur_set}
         added = [cur_l[a] for a in sorted(cur_l) if a not in prev_set]
         removed = [a for a in sorted(prev_set) if a not in {c.lower(): c for c in cur_set}]
+        prev_fim = {f.get("path", "").lower(): f for f in (prev.get("fim") or [])}
+        cur_fim = {f.get("path", "").lower(): f for f in (self.fim_snapshot or [])}
+        fim_add = [v for k, v in sorted(cur_fim.items()) if k and k not in prev_fim]
+        fim_rem = [v for k, v in sorted(prev_fim.items()) if k and k not in cur_fim]
+        fim_chg = [v for k, v in sorted(cur_fim.items())
+                   if k and k in prev_fim and v.get("sha256") and prev_fim[k].get("sha256") != v.get("sha256")]
         self.baseline_diff = {"has_baseline": bool(prev_path and os.path.isfile(prev_path)),
-                              "added": added, "removed": removed}
+                              "added": added[:10], "removed": removed[:10],
+                              "fim": {"added": fim_add[:8], "removed": fim_rem[:8], "changed_hash": fim_chg[:8]}}
         for a in added[:10]:
             self.note(f"[baseline] новая запись автозагрузки: {a}")
         if len(added) > 10:
             self.note(f"[baseline] новых записей автозагрузки ещё: {len(added) - 10}")
         if removed:
             self.note(f"[baseline] больше не автозагрузка: {len(removed)} записей (первая: {removed[0]})")
+        for v in fim_add[:8]:
+            self.note(f"[fim] появился защищённый путь: {v.get('path')} (present={bool(v.get('present'))})")
+        for v in fim_rem[:8]:
+            self.note(f"[fim] пропал защищённый путь: {v.get('path')} (был present={prev_fim.get(v.get('path', '').lower(), {}).get('present')})")
+        for v in fim_chg[:8]:
+            self.note(f"[fim] изменён хэш защищённого пути: {v.get('path')} ({prev_fim.get(v.get('path', '').lower(), {}).get('sha256', '')[:12]}…→{v.get('sha256', '')[:12]}…)")
+        if len(fim_add) > 8:
+            self.note(f"[fim] появившихся защищённых путей ещё: {len(fim_add) - 8}")
+        if len(fim_rem) > 8:
+            self.note(f"[fim] пропавших защищённых путей ещё: {len(fim_rem) - 8}")
+        if len(fim_chg) > 8:
+            self.note(f"[fim] изменённых хэшей защищённых путей ещё: {len(fim_chg) - 8}")
 
     def baseline_write(self, next_path):
         snap = {"at": self.started.isoformat(timespec="seconds"), "mode": "full" if self.args.full else "quick",
-                "admin": self.admin, "autoruns": sorted({str(a).strip() for a in self.autoruns if str(a).strip()})}
+                "admin": bool(self.admin), "autoruns": sorted({str(a).strip() for a in self.autoruns if str(a).strip()}),
+                "fim": list(self.fim_snapshot or [])}
         tmp = None
         try:
             if not next_path:
@@ -646,6 +667,11 @@ class Scanner:
             ar_status, ar_detail = "не смотрели", "автозагрузка не собиралась (--memory-only)"
 
         arch_paths = [fi.path for fi in self.files.values() if getattr(fi, "is_archive", False)]
+        fim_now = common.fim_snapshot(admin=self.admin)
+        fim_present = sum(1 for f in fim_now if f.get("present"))
+        fim_total = len(fim_now)
+        fim_status = "полностью" if fim_total and fim_present == fim_total else ("частично" if fim_total else "не смотрели")
+        fim_detail = f"защищённых путей {fim_present}/{fim_total} с наличием+sha256 в снимке каждого скана (не сторож, не hash-mass списка имён; lsass — локатор пути, не память)" + (f"; {fim_total - fim_present} не читаются без прав/нет файла" if fim_present < fim_total else "")
         if getattr(self.args, "archive_skip", False):
             arch_status, arch_detail = "не смотрели", f"контейнеры не раскрываются (fx-контракт, --archive-skip): {len(arch_paths)} архивов проверены по байтам контейнера; внутренности — когда распаковка (.docx/.jar)"
         elif arch_paths:
@@ -668,6 +694,7 @@ class Scanner:
         severity = {"полностью": 0, "частично": 1, "не смотрели": 2}
         blocks = {"файлы": block(files_status, files_detail), "память процессов": block(mem_status, mem_detail),
                   "автозагрузка": block(ar_status, ar_detail), "архивы": block(arch_status, arch_detail),
+                  "FIM host/sethc/utilman/lsass/amsi/drivers": block(fim_status, fim_detail),
                   "VT/OpenTIP онлайн": block(online_status, online_detail), "права": block(rights_status, rights_detail)}
         cap_sev = 1 if (getattr(self.args, "no_memory", False) or getattr(self.args, "offline", False)) else 2
         overall = max((severity.get(b["status"], 1) for b in blocks.values()), default=0)
@@ -1559,6 +1586,7 @@ class Scanner:
             self.kaspersky_opentip()
         if self.cache is not None:
             self.cache.save()
+        self.fim_snapshot = common.fim_snapshot(admin=self.admin)
         if getattr(self.args, "baseline", None) is not None:
             prev = self.args.baseline if self.args.baseline != "<data>/baseline.json" else os.path.join(common.DATA_DIR, "baseline.json")
             self._baseline_diff(prev)
