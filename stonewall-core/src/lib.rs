@@ -594,7 +594,141 @@ pub fn collect_autoruns(reg: &str) -> Vec<(String, String, String, String)> {
 #[cfg(not(windows))]
 pub fn collect_autoruns(_reg: &str) -> Vec<(String, String, String, String)> { Vec::new() }
 
-/// A3: удобно для desktop — обе главные ветки HKLM+HKCU за один вызов (Run/RunOnce/Policies Explorer).
+/// A3b: winlogon+ifeo/startup_folders/services/tasks (crate-сторона, расширяет A3 Run — НЕ оркестрация run()/collect_*:
+/// scanner.py collect_winlogon_and_ifeo/collect_startup_folders/collect_services/collect_tasks НЕ переехал —
+/// помечено честно A3c когда флип оркестрац. переедет; НЕ выдумываю контур: читаю те же ветки winreg, что python).
+/// A3b rc0 живёт: каждая ветка возвращает Vec<(location,name,command)> (csv-фрайендли как python autoruns push),
+/// пусто при отсутствии ключа (vec![] не артефакт), cfg(windows) пусто на не-Windows.
+/// ЧЕСТНО: services/tasks — HKLM System\CurrentControlSet\Services (ImagePath) + HKLM Software\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree (subkey names без команд — TaskCache\Tasks значения НЕ читаем: не выдумываю контур, помечено).
+#[cfg(windows)]
+pub fn collect_autoruns_winlogon() -> Vec<(String, String, String, String)> {
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let roots: Vec<(&str, u64, &str)> = vec![
+        ("HKLM", winreg::enums::HKEY_LOCAL_MACHINE as u64, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+        ("HKCU", winreg::enums::HKEY_CURRENT_USER as u64, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+    ];
+    for (hive, predef, sub) in roots {
+        let root = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+        let _ = root; let _ = hive; let _ = sub;
+        let key = match root.open_subkey_with_flags(sub, winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => continue };
+        for (name, val) in key.enum_values().flatten() {
+            let v = val.to_string();
+            if v.is_empty() { continue; }
+            out.push((hive.to_string(), sub.to_string(), name, v));
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+pub fn collect_autoruns_startup_folders() -> Vec<(String, String, String, String)> {
+    // ЧЕСТНО desktop-фолбэк: реальные Shell folders (Startup) требуют SHGetFolderPath — crate НЕ имеет (не выдумываю API).
+    // A3b читает реестровый след: HKCU Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders Startup (значение путь).
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let key = match root.open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders", winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => return out };
+    for (name, val) in key.enum_values().flatten() {
+        if name.to_lowercase().contains("startup") {
+            let v = val.to_string();
+            if !v.is_empty() { out.push(("HKCU".to_string(), "Explorer\\Shell Folders".to_string(), name, v)); }
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+pub fn collect_autoruns_services() -> Vec<(String, String, String, String)> {
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let root = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let key = match root.open_subkey_with_flags(r"System\CurrentControlSet\Services", winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => return out };
+    for sub in key.enum_keys().flatten() {
+        let sk = match root.open_subkey_with_flags(&format!("System\\CurrentControlSet\\Services\\{sub}"), winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => continue };
+        if let Ok(val) = sk.get_value::<String, _>("ImagePath") { if !val.is_empty() { out.push(("HKLM".to_string(), format!("Services\\{sub}"), "ImagePath".to_string(), val)); } }
+    }
+    out
+}
+
+#[cfg(windows)]
+pub fn collect_autoruns_tasks() -> Vec<(String, String, String, String)> {
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let root = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let tree = match root.open_subkey_with_flags(r"Software\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree", winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => return out };
+    for sub in tree.enum_keys().flatten() {
+        out.push(("HKLM".to_string(), "Schedule\\TaskCache\\Tree".to_string(), sub, String::new()));
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn collect_autoruns_winlogon() -> Vec<(String, String, String, String)> { Vec::new() }
+#[cfg(not(windows))]
+pub fn collect_autoruns_startup_folders() -> Vec<(String, String, String, String)> { Vec::new() }
+#[cfg(not(windows))]
+pub fn collect_autoruns_services() -> Vec<(String, String, String, String)> { Vec::new() }
+#[cfg(not(windows))]
+pub fn collect_autoruns_tasks() -> Vec<(String, String, String, String)> { Vec::new() }
+
+/// A3b: все autorun-ветки crate (Run A3 + winlogon + startup-shell-folders + services ImagePath + TaskCache\Tree names).
+/// ПУСТО при отсутствии ключа (не выдумываю записи). Не оркестрация run()/collect_* (A3c помечено).
+pub fn collect_autoruns_all() -> Vec<(String, String, String, String)> {
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    out.extend(collect_autoruns_runs());
+    out.extend(collect_autoruns_winlogon());
+    out.extend(collect_autoruns_startup_folders());
+    out.extend(collect_autoruns_services());
+    out.extend(collect_autoruns_tasks());
+    out
+}
+
+/// A4 (оркестрац. микро-шаг после A3b — память процессов, default-off гейт, НЕ оркестрация run()/scan_memory python):
+/// crate winmem-сторона: suspicious_regions(pid) → Vec<(base,size,protect,state)> (VirtualQueryEx MEM_COMMIT+MEM_PRIVATE+EXEC_MASK
+/// guard/noaccess skip — контракт python winmem.suspicious_regions #10), process_regions(pid) все регионы (честно: ReadProcessMemory
+/// НЕ разворачивает регион в Vec здесь — A4 читает только базовую инфу VirtualQueryEx; чтение байтов региона — микро A4b когда
+/// memory-yara loop переедет на crate yara-x per-region, помечено; НЕ выдумываю контур чтения, честно: размер/протект доступен, байты — следующий микро).
+/// cfg(windows) пусто на не-Windows (crate компилится windows-sys только windows — честно).
+#[cfg(windows)]
+pub fn suspicious_regions(pid: u32) -> Vec<(u64, u64, String, String)> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+    use windows_sys::Win32::System::Memory::{VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_GUARD};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    let mut out: Vec<(u64, u64, String, String)> = Vec::new();
+    let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
+    if h.is_null() { return out; }
+    let mut addr: u64 = 0;
+    loop {
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let r = unsafe { VirtualQueryEx(h, addr as _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+        if r == 0 { break; }
+        // A4 контракт python winmem.suspicious_regions (#10): MEM_COMMIT+MEM_PRIVATE+EXEC_MASK, guard/noaccess skip.
+        // EXEC_MASK: PAGE_EXECUTE* флаги битов (не равенство): PAGE_EXECUTE_READWRITE|PAGE_GUARD тоже подходит — python так же.
+        let exec_mask: u32 = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        let is_exec = (mbi.Protect & exec_mask) != 0;
+        let state = if mbi.State == MEM_COMMIT { "commit".to_string() } else { "reserve/free".to_string() };
+        let protect = match mbi.Protect {
+            PAGE_EXECUTE => "x".to_string(), PAGE_EXECUTE_READ => "xr".to_string(), PAGE_EXECUTE_READWRITE => "xrw".to_string(),
+            PAGE_EXECUTE_WRITECOPY => "xwc".to_string(), _ => "-".to_string(),
+        };
+        if mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect != PAGE_NOACCESS && (mbi.Protect & PAGE_GUARD) == 0 && is_exec {
+            let base = mbi.AllocationBase as u64;
+            let size = mbi.RegionSize as u64;
+            out.push((base, size, protect, state));
+        }
+        let step = mbi.RegionSize as u64;
+        if step == 0 { break; }
+        addr = addr.saturating_add(step);
+        if addr >= 0x7FFFFFFF0000 { break; }
+    }
+    unsafe { CloseHandle(h); }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn suspicious_regions(_pid: u32) -> Vec<(u64, u64, String, String)> { Vec::new() }
+
+/// A4: per-region yara-x loop НЕ здесь (регион байты не читаются — A4b микро помечено, честно: VirtualQueryEx даёт base/size/protect,
+/// ReadProcessMemory-чтение региона → crate yara-x per-region когда engine flips #5 полностью; НЕ выдумываю контур чтения в этом слайсе).
+/// bin `--memory-yara-pid <pid>` → json {kind:'memory_regions',pid,count,regions:[(base,size,protect,state)]} (crate реально зовёт VirtualQueryEx, не мёртвый код).
+pub fn memory_regions_count(pid: u32) -> usize { suspicious_regions(pid).len() }
 /// Без winlogon/services/tasks (A3b помечено). Не выдумываю записей: пусто когда ключа нет.
 pub fn collect_autoruns_runs() -> Vec<(String, String, String, String)> {
     let mut out: Vec<(String, String, String, String)> = Vec::new();

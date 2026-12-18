@@ -92,6 +92,17 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"kind":"autoruns_runs","count":rows.len(),"rows":rows})).expect("autoruns json"));
         return;
     }
+    if let Some(_flag) = std::env::args().skip(1).find(|a| a == "--autoruns-all") {
+        let rows = stonewall_core::collect_autoruns_all();
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"autoruns_all","count":rows.len(),"rows":rows})).expect("autoruns-all json"));
+        return;
+    }
+    if let Some(pid_str) = std::env::args().skip(1).find(|a| a == "--memory-yara-pid") {
+        let pid = std::env::args().skip(2).find_map(|a| a.parse::<u32>().ok()).unwrap_or(0);
+        let regions = stonewall_core::suspicious_regions(pid);
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"memory_regions","pid":pid,"count":regions.len(),"regions":regions})).expect("memory-regions json"));
+        return;
+    }
     if let Some(root) = collect_root {
         let paths = stonewall_core::collect_files(Path::new(&root), increment, &index_dir);
         println!("{}", serde_json::to_string(&serde_json::json!({"collect_root": root, "count": paths.len(), "paths": paths, "index": index_dir.to_string_lossy().into_owned()})).expect("collect-files json"));
