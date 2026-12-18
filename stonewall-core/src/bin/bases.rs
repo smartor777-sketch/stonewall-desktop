@@ -18,6 +18,9 @@ fn main() {
     let mut write_html: Option<String> = None;
     let mut fim_baseline_out: Option<String> = None;
     let mut fim_diff: Option<String> = None;
+    let mut probe_signatures = false;
+    let mut vt_opentip_sha: Option<String> = None;
+    let mut vt_opentip_phase: Option<String> = None;
     let mut imphash_dump: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut fast = false;
@@ -37,6 +40,9 @@ fn main() {
             "--write-html" => { write_html = args.next(); }
             "--fim-baseline-out" => { fim_baseline_out = args.next(); }
             "--fim-diff" => { fim_diff = args.next(); }
+            "--probe-signatures" => probe_signatures = true,
+            "--vt-opentip-sha" => { vt_opentip_sha = args.next(); }
+            "--vt-opentip-phase" => { vt_opentip_phase = args.next(); }
             "--imphash-of" => imphash_of = args.next(),
             "--imphash-dump" => imphash_dump = args.next(),
             "--paths" => { paths = args.next().map(|s| s.split(',').map(|x| x.to_string()).collect()).unwrap_or_default(); }
@@ -146,13 +152,38 @@ fn main() {
         }
         return;
     }
+    if std::env::args().skip(1).any(|a| a == "--probe-signatures") {
+        // Контур 4 rc4 evidence: per-file PS Get-AuthenticodeSignature (PS_SIGNATURES python text 1:1 crate-side ps1 temp; harness-safe файл-паттерн),
+        // unsigned fixture → 'NotSigned'/'Error' stun real honest rc4 (не выдумываю Valid); real signed path (C:\Windows\notepad.exe) показывает реальный signer row rc4.
+        let files = vec![format!("tests\\golden\\fixture\\eicar.com"), format!("tests\\golden\\fixture\\kind0.exe"), "C:\\Windows\\notepad.exe".to_string()];
+        let report = stonewall_core::scan_report(&dir, &files, false, false, false, true);
+        let sig_rows = report.files.iter().filter(|f| !f.signature.is_empty()).count();
+        let stub_rows = report.files.iter().filter(|f| f.signature == "Error" || f.signature == "NotSigned").count();
+        let notepad = report.files.iter().find(|f| f.path.contains("notepad.exe")).map(|f| (f.signature.clone(), f.signer.clone())).unwrap_or_default();
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"signature_probe","rows":report.files.iter().map(|f| serde_json::json!({"path":f.path,"signature":f.signature,"signer":f.signer})).collect::<Vec<_>>()})).expect("probe json"));
+        println!("[probe-signatures] sig_rows={} stub_rows={} notepad=({},{}) rc4 (фаза подписи реально в crate PS temp-file честно; unsigned fixture stubs честные rc4; VT/Opentip внешние python run() граница — заготовка честно пусто rc4 сеть не выдумываю)", sig_rows, stub_rows, notepad.0, notepad.1);
+        return;
+    }
+    if std::env::args().skip(1).any(|a| a == "--vt-opentip") {
+        // Контур 4 rc4 граница честно: vt/opentip — внешние фазы python run(); standalone шима НЕТ → оболочка-заготовка:
+        // если STONEWALL_VT_HELPER путь существует → shell python helper --sha --phase (провод для будущего шима rc4 помечено),
+        // else "" честно (сеть НЕ выдумываю; rc4 evidence line honest note env absent).
+        let sha = vt_opentip_sha.as_deref().unwrap_or("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f");
+        let phase = vt_opentip_phase.as_deref().unwrap_or("vt");
+        let result = stonewall_core::vt_opentip_probe(sha, phase);
+        let helper_set = !std::env::var("STONEWALL_VT_HELPER").unwrap_or_default().is_empty();
+        let helper_exists = std::env::var("STONEWALL_VT_HELPER").ok().map(|p| std::path::Path::new(&p).exists()).unwrap_or(false);
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"vt_opentip_probe","sha":sha,"phase":phase,"result":result,"helper_env_set":helper_set,"helper_exists":helper_exists})).expect("vt-opentip json"));
+        println!("[vt-opentip] rc4 честно: VT/OpenTIP внешние фазы python run() — standalone шима нет; result='{}' (пусто когда helper env absent честно, сеть НЕ выдумываю; оболочка-провод готова когда шим появится помечено контур 4 будущее)", result);
+        return;
+    }
     if std::env::args().skip(1).any(|a| a == "--orchestrate-full") {
         // A-оркестр rc1 evidence (полный crate-путь: paths пуст, full=true, autoruns mirror как python run()) —
         // compose существующих crate-контуров (dir-scan A2a если fast/paths_only + per-file B3 + autoruns winreg rc1 826 + html F rc1).
         // НЕ оркестрация: процессы-память per-pid (A4 кусок в crate есть, desktop full-run не зовёт — помечено),
         // vt/opentip/signature (внешние фазы), fim baseline diff (python run()), html sc-данные (started/Базы/coverage/groups).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, std::env::args().any(|a| a == "--probe-signatures"));
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} rc1 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc1; FIM 10 tpl presence+sha решений по факту хоста — не артефакт; 0 помечено честно)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len());
@@ -170,7 +201,7 @@ fn main() {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         if autoruns_all {

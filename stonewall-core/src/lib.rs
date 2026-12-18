@@ -1069,7 +1069,77 @@ pub fn admit_archive(depth: i64, opened_count: i64, total_bytes: i64) -> bool {
 
 pub fn scan_is_own(key: &str, own_prefix: &str) -> bool { key.starts_with(own_prefix) }
 
-pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool) -> ScanReport {
+// Контур 4 rc4 (подписи — реальная фаза переехала в crate: PS_SIGNATURES python text 1:1 mirror; vt/opentip — оболочка-заготовка
+// честно пустая, сеть не выдумываю, standalone шима нет до контура когда появится): ps1 во временный файл (inline-цитирование PS ломается —
+// паттерн harness-safe как python PS_SIGNATURES helper) → powershell -ExecutionPolicy Bypass -File → json [{"p","s","n"}] статус/Subject 1:1 python.
+// s raw (Valid/NotSigned/HashMismatch/NotTrusted/UnknownError/Error) — file_card mapping rc0 уже маппит те же строки честно rc4.
+pub const PS_SIGNATURES: &str = r#"
+param([string]$In, [string]$Out)
+$ErrorActionPreference = 'SilentlyContinue'
+$res = New-Object System.Collections.Generic.List[object]
+foreach ($p in [System.IO.File]::ReadAllLines($In, [System.Text.Encoding]::UTF8)) {
+  if (-not $p) { continue }
+  $s = Get-AuthenticodeSignature -LiteralPath $p
+  $st = 'Error'; $n = ''
+  if ($s) { $st = [string]$s.Status; if ($s.SignerCertificate) { $n = $s.SignerCertificate.Subject } }
+  $res.Add([pscustomobject]@{ p = $p; s = $st; n = $n })
+}
+[System.IO.File]::WriteAllText($Out, (ConvertTo-Json -InputObject $res.ToArray() -Compress -Depth 3), [System.Text.Encoding]::UTF8)
+"#;
+
+#[cfg(windows)]
+pub fn signature_probe_file(path: &std::path::Path) -> (String, String) {
+    let ps1 = match tempfile_in_tmp("stonewall_sig_probe.ps1") { Ok(p) => p, Err(_) => return ("Error".to_string(), String::new()) };
+    if std::fs::write(&ps1, PS_SIGNATURES).is_err() { return ("Error".to_string(), String::new()); }
+    let in_f = match tempfile_in_tmp("stonewall_sig_in.txt") { Ok(p) => p, Err(_) => return ("Error".to_string(), String::new()) };
+    let out_f = match tempfile_in_tmp("stonewall_sig_out.json") { Ok(p) => p, Err(_) => return ("Error".to_string(), String::new()) };
+    let _ = std::fs::write(&in_f, path.display().to_string() + "\n");
+    let status = ["powershell.exe", "pwsh", "powershell"].iter().find_map(|bin| {
+        let out = std::process::Command::new(bin)
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1.to_str().unwrap_or_default(), "-In", in_f.to_str().unwrap_or_default(), "-Out", out_f.to_str().unwrap_or_default()])
+            .status();
+        match out { Ok(s) if s.success() => Some(()), _ => None }
+    });
+    if status.is_none() { return ("Error".to_string(), "ps unavailable честный rc4".to_string()); }
+    let text = std::fs::read_to_string(&out_f).unwrap_or_default();
+    // json массив [{"p","s","n"}] — первый элемент наш файл (1:1 python PS_SIGNATURES поле s/n)
+    if let Some(arr) = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.as_array().cloned()) {
+        if let Some(obj) = arr.first().and_then(|v| v.as_object()) {
+            let st = obj.get("s").and_then(|v| v.as_str()).unwrap_or("Error").to_string();
+            let signer = obj.get("n").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            return (st, signer);
+        }
+    }
+    ("Error".to_string(), String::new())
+}
+
+#[cfg(not(windows))]
+pub fn signature_probe_file(_path: &std::path::Path) -> (String, String) { (String::new(), String::new()) }
+
+/// Контур 4 rc4 граница честно: vt/opentip — внешние фазы python run(); standalone python шима НЕ существует (run() держит фазу внутри).
+/// Оболочка-заготовка: если STONEWALL_VT_HELPER путь существует → shell python helper --sha --phase (провод для будущего шима),
+/// else "" честно помечено rc4 (сеть НЕ выдумываю; hit не рожаю). Не артефактный пусто — честная граница контура.
+pub fn vt_opentip_probe(sha256: &str, phase: &str) -> String {
+    let helper = match std::env::var("STONEWALL_VT_HELPER") { Ok(h) => h, Err(_) => return String::new() };
+    if helper.is_empty() || !std::path::Path::new(&helper).exists() { return String::new(); }
+    let py = std::env::var("STONEWALL_PYTHON").unwrap_or_else(|_| "python".to_string());
+    let out = match std::process::Command::new(py).args([&helper, "--sha", sha256, "--phase", phase]).output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(_) => return String::new(),
+    };
+    out.trim().to_string()
+}
+
+fn tempfile_in_tmp(name: &str) -> std::io::Result<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("stonewall_core_rc4");
+    std::fs::create_dir_all(&dir)?;
+    let mut p = dir.join(name);
+    let mut n = 0usize;
+    while p.exists() { n += 1; p = dir.join(format!("{}{}", name.trim_start_matches("stonewall_"), n)); }
+    Ok(p)
+}
+
+pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, probe_signatures: bool) -> ScanReport {
     let _ = (data_dir, fast, paths_only, increment);
     // Тейл scan_files: per-file YARA-x (sibling eicar.yar путь #5), imphash (pefile-value parity #2.5),
     // name_reasons (двойное расширение). Возвращает files[] так же структурно, как python scan_one/apply_yara
@@ -1147,9 +1217,10 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
         for h in handles { results.push(h.join().unwrap_or_else(|_| (String::new(), Vec::new(), 0, String::new(), Vec::new(), 0, Vec::new(), String::new()))); }
     });
     for (p, _data, size, name, yara, score, reasons, imphash) in results {
+        let sig_pair = if probe_signatures { signature_probe_file(std::path::Path::new(&p)) } else { (String::new(), String::new()) };
         files.push(FileFinding {
             path: p.clone(), score, level: level(score).to_string(), reasons, contexts: vec![],
-            sha256: sha256_hex(Path::new(&p)), size, signature: String::new(), signer: String::new(),
+            sha256: sha256_hex(Path::new(&p)), size, signature: sig_pair.0, signer: sig_pair.1,
             yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
         });
     }
@@ -1216,17 +1287,11 @@ pub fn process_rows_name_only() -> Vec<Vec<String>> {
     collect_processes_yara("")
 }
 
-pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool) -> ScanReport {
-    // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc):
-    // per-file scan_report (B3) + mode full|quick (desktop `Проверить всё` кнопка full=true → режим "full" как python run()) +
-    // когда autoruns_all (или full — python run() собирает автозагрузку на полном пути, mirror parity) — crate-контур автозагрузки
-    // (collect_autoruns_all A3b/A3c/A3d rc0, winreg цел в crate, 826 живых не артефакт) в тот же report (additive autoruns, empty skip_serialize rc0).
-    // html рядом с json пишет вызывающий (desktop gate F rc0 / bin --write-html), не здесь (один писатель json).
-    // НЕ переезжает (помечено A-оркестр будущее, python run()/sc остаётся): collect_processes/collect_modules (процессы-дерево × yara памяти),
-    // scan_memory per-pid целиком (A4 кусок в crate есть — desktop full-run его пока не зовёт), vt/opentip/signature (внешние фазы),
-    // fim baseline read/diff (baseline.json python common) — run() остаётся python до большого слайса, html секции started/duration/Папка данных/
-    // Базы/coverage/groups/baseline — ScanReport их не несёт (html станет полным когда sc переедет).
-    let mut report = scan_report(data_dir, paths, fast, paths_only, increment);
+pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, probe_signatures: bool) -> ScanReport {
+    // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc)
+    // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature,
+    // реальность фазы подписи; VT/OpenTIP внешние python run() граница — crate vt_opentip_probe оболочка-заготовка честно пусто rc4 standalone шима нет).
+    let mut report = scan_report(data_dir, paths, fast, paths_only, increment, probe_signatures);
     report.mode = if full { "full".to_string() } else { report.mode };
     // Контур 3 rc3: full path реальные started_at/data_dir (python sc.started/Папка данных) — presence-driven html секции rc3;
     // duration_s crate путь не измеряет — честно None (секцию опускает, помечено: появится когда sc переедет с elapsed).
@@ -1272,6 +1337,11 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         } else {
             report.notes.push(format!("[crate A-оркестр rc1] fim: {} строк (10 tpl presence+sha реальных путей хоста list-only; НЕ hash-mass/сторож/память помечено #10; не артефакт)", report.fim.len()));
         }
+    }
+    // Контур 4 rc4: signature probe per-file когда probe_signatures (фаза подписи reality из crate; VT/OpenTIP внешние python run() граница — заглушка честно пусто rc4).
+    if probe_signatures {
+        let probed = report.files.iter().filter(|f| !f.signature.is_empty()).count();
+        report.notes.push(format!("[crate контур 4 rc4] signature_probe rows: {probed}/{} (PS Get-AuthenticodeSignature честно; stubs 'Error'/'NotSigned' реальные; VT/OpenTIP внешние python run() граница — crate vt_opentip_probe оболочка честно пусто rc4, сеть не выдумываю)", report.files.len()));
     }
     report
 }

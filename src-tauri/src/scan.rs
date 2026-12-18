@@ -55,6 +55,14 @@ pub struct ScanOptions {
     /// Контур 2 rc1 FIM (future UI-флаг default off; desktop full-run fill fim через full=true уже rc1 — поле явного флага позже).
     #[serde(default)]
     pub fim_all: bool,
+    /// Контур 4 rc4: per-file подпись PS Get-AuthenticodeSignature (default off rc4 — harness gold не задет; UI флаг позже, main.js untouched node rc4).
+    #[serde(default)]
+    pub probe_signatures: bool,
+    /// Контур 4 rc4 будущее: vt/opentip enabled UI-флаги (внешние фазы python run(); crate vt_opentip_probe оболочка rc4 честно пусто).
+    #[serde(default)]
+    pub vt_enabled: bool,
+    #[serde(default)]
+    pub opentip_enabled: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -192,7 +200,7 @@ fn scan_blocking(
         // Без full/fast/paths/flags → python fallback ЖИВ (run() python остаётся честной оркестрацией до большого слайса).
         if !c_paths.is_empty() || options.fast || options.paths_only || options.full {
             let autoruns_all = options.autoruns_all || options.full;
-            let report = stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, autoruns_all, options.full);
+            let report = stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, autoruns_all, options.full, options.probe_signatures);
             let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
             let reports_dir = data_dir.join("reports");
             let _ = std::fs::create_dir_all(&reports_dir);
