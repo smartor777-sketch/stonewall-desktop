@@ -89,6 +89,9 @@ ARCHIVE_EXTS = (".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst", ".c
 ARCHIVE_DEPTH_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_DEPTH", "2"))
 ARCHIVE_COUNT_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_COUNT", "200"))
 ARCHIVE_BYTES_LIMIT = int(os.environ.get("STONEWALL_ARCHIVE_BYTES", str(128 * 1024 * 1024)))
+MEM_YARA_REGION_MB = int(os.environ.get("STONEWALL_MEM_YARA_REGION_MB", "16"))
+MEM_YARA_REGION_SEC = float(os.environ.get("STONEWALL_MEM_YARA_REGION_SEC", "5"))
+MEM_YARA_MAX_REGIONS = int(os.environ.get("STONEWALL_MEM_YARA_MAX_REGIONS", "64"))
 ARCHIVE_LIMITS = {"depth": ARCHIVE_DEPTH_LIMIT, "count": ARCHIVE_COUNT_LIMIT, "bytes": ARCHIVE_BYTES_LIMIT}
 
 FIM_PATHS = ["{win}\\System32\\drivers\\etc\\hosts", "{win}\\System32\\sethc.exe", "{win}\\System32\\utilman.exe",

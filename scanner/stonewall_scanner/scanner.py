@@ -655,6 +655,14 @@ class Scanner:
             files_status, files_detail = "частично", files_detail + "; только указанные пути — не весь профиль"
 
         mem_status, mem_detail = "полностью", f"проверено регионов памяти {self.stats.get('proc_mem_scanned', 0)}"
+        my_flag = bool(getattr(self.args, "memory_yara", False)) and not getattr(self.args, "no_memory", False)
+        my_regions = self.stats.get("mem_yara_regions_scanned", 0)
+        my_denied = self.stats.get("mem_yara_regions_denied", 0)
+        my_hits = self.stats.get("mem_yara_hits", 0)
+        my_status = "не смотрели" if not my_flag else ("частично" if my_denied or not my_regions else "полностью")
+        my_detail = ("YARA только по приватным RX/RWX регионам (winmem.suspicious_regions), cap 16МБ/регион, таймаут 5с/регион, parallel ThreadPool; "
+                     f"регионов {my_regions}, отказано доступа {my_denied}, срабатываний {my_hits}; yara-python на этом слайсе — crate yara-x память когда engine flips #5") if my_flag else "память YARA не проверялась (--memory-yara выключен по умолчанию)"
+
         if getattr(self.args, "no_memory", False):
             mem_status, mem_detail = "не смотрели", "память процессов не проверялась (--no-memory)"
         if getattr(self.args, "memory_only", False) and self.stats.get("proc_mem_scanned", 0) > 0:
@@ -705,6 +713,7 @@ class Scanner:
                   "автозагрузка": block(ar_status, ar_detail), "архивы": block(arch_status, arch_detail),
                   "FIM host/sethc/utilman/lsass/amsi/drivers": block(fim_status, fim_detail),
                   "загруженные драйверы (LOLDrivers offline-набор)": block(dr_status, dr_detail),
+                  "память процессов YARA RX/RWX": block(my_status, my_detail),
                   "VT/OpenTIP онлайн": block(online_status, online_detail), "права": block(rights_status, rights_detail)}
         cap_sev = 1 if (getattr(self.args, "no_memory", False) or getattr(self.args, "offline", False)) else 2
         overall = max((severity.get(b["status"], 1) for b in blocks.values()), default=0)
@@ -1374,6 +1383,8 @@ class Scanner:
     def scan_memory(self):
         if self.args.no_memory and not getattr(self.args, "memory_only", False):
             return
+        if getattr(self.args, "memory_yara", False) and not self.args.no_memory:
+            self.memory_yara_pass()
         log("[6/7] Проверяю память процессов…")
         if not IS_WIN:
             self.note("Память процессов проверяется только в Windows.")
@@ -1406,6 +1417,97 @@ class Scanner:
             self.note(f"Память {self.stats['proc_mem_denied']} процессов прочитать не удалось "
                       "(защищённые системные процессы или нет прав администратора). "
                       "Запустите StoneWall Desktop с правами администратора для полной проверки памяти.")
+
+    def memory_yara_pass(self):
+        """YARA только по приватным RX/RWX регионам (winmem.suspicious_regions): 16МБ/регион, 5с/регион, parallel."""
+        self.stats["mem_yara_regions_scanned"] = 0
+        self.stats["mem_yara_regions_skipped"] = 0
+        self.stats["mem_yara_regions_denied"] = 0
+        self.stats["mem_yara_hits"] = 0
+        if self.rules is None:
+            self.note("[memory-yara] правила YARA не загружены — память по правилам не проверялась.")
+            return
+        if not IS_WIN:
+            self.note("[memory-yara] память процессов проверяется только в Windows.")
+            return
+        own = os.getpid()
+        rcap = common.MEM_YARA_REGION_MB * 1024 * 1024
+        per_sec = float(common.MEM_YARA_REGION_SEC)
+        top = []
+
+        def job(item):
+            pid, base, rsize = item
+            out = []
+            try:
+                reader = winmem.MemoryReader()
+                h = reader.open(pid)
+                if not h:
+                    self.stats["mem_yara_regions_denied"] = self.stats.get("mem_yara_regions_denied", 0) + 1
+                    return out
+                try:
+                    body = reader.read(h, base, min(rsize, rcap))
+                finally:
+                    reader.close(h)
+                if not body:
+                    self.stats["mem_yara_regions_skipped"] = self.stats.get("mem_yara_regions_skipped", 0) + 1
+                    return out
+                res = {"names": []}
+                t = threading.Thread(target=lambda: res.__setitem__("names", [mm.rule for mm in self.rules.match(data=body)] or []), daemon=True)
+                t.start(); t.join(per_sec)
+                if t.is_alive():
+                    self.stats["mem_yara_regions_skipped"] = self.stats.get("mem_yara_regions_skipped", 0) + 1
+                    return out
+                self.stats["mem_yara_regions_scanned"] = self.stats.get("mem_yara_regions_scanned", 0) + 1
+                for nm in (res["names"])[:4]:
+                    out.append((pid, nm))
+                return out
+            except Exception:
+                self.stats["mem_yara_regions_skipped"] = self.stats.get("mem_yara_regions_skipped", 0) + 1
+                return out
+
+        items = []
+        try:
+            reader0 = winmem.MemoryReader()
+        except Exception as e:
+            self.note(f"[memory-yara] память недоступна: {e}")
+            return
+        for pi in self.procs:
+            low = pi.name.lower()
+            if pi.pid in (0, 4, own) or low in SKIP_PROC_NAMES or low in AV_PROCS:
+                continue
+            h = reader0.open(pi.pid)
+            if not h:
+                self.stats["mem_yara_regions_denied"] = self.stats.get("mem_yara_regions_denied", 0) + 1
+                continue
+            try:
+                regs = list(reader0.suspicious_regions(h))[:common.MEM_YARA_MAX_REGIONS]
+            finally:
+                reader0.close(h)
+            for base, rsize, _rwx, _pe in regs:
+                items.append((pi.pid, base, rsize))
+        if not items:
+            log("      [memory-yara] RX/RWX приватных регионов в выдаче нет")
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 2))) as pool:
+            futs = [pool.submit(job, it) for it in items]
+            for f in futs:
+                try:
+                    for hit in f.result(timeout=per_sec + 2):
+                        pid, nm = hit
+                        self.stats["mem_yara_hits"] = self.stats.get("mem_yara_hits", 0) + 1
+                        top.append(f"pid {pid}: {nm}")
+                        for pi in self.procs:
+                            if pi.pid == pid:
+                                pi.add(40, f"YARA-правило в RX/RWX-памяти региона (снимок, {per_sec:.0f}с/регион, {common.MEM_YARA_REGION_MB}МБ cap)")
+                                break
+                except Exception:
+                    self.stats["mem_yara_regions_skipped"] = self.stats.get("mem_yara_regions_skipped", 0) + 1
+        for line in top[:8]:
+            self.note(f"[memory-yara] {line}")
+        if len(top) > 8:
+            self.note(f"[memory-yara] срабатываний ещё: {len(top) - 8}")
+        log(f"      [memory-yara] регионов сделано {self.stats.get('mem_yara_regions_scanned',0)} / пропущено-таймаут {self.stats.get('mem_yara_regions_skipped',0)} / отказано {self.stats.get('mem_yara_regions_denied',0)} / срабатываний {self.stats.get('mem_yara_hits',0)}")
 
     def scan_process_memory(self, reader, h, pi):
         low = pi.name.lower()
@@ -1686,7 +1788,11 @@ class Scanner:
                          "skipped": int(self.stats.get("archives_skipped", 0))},
                 "drivers_ioc": {"checked": bool(getattr(self.args, "drivers_ioc", False)),
                                 "count": int(self.stats.get("drivers_checked", 0)),
-                                "hits": [p for p in (self.drivers_snapshot or []) if p.get("sha256", "").lower() in {h.strip().lower() for h in common.DRIVER_IOC_SHA256}][:8]}
+                                "hits": [p for p in (self.drivers_snapshot or []) if p.get("sha256", "").lower() in {h.strip().lower() for h in common.DRIVER_IOC_SHA256}][:8]},
+                "memory_yara": {"checked": bool(getattr(self.args, "memory_yara", False)) and not bool(getattr(self.args, "no_memory", False)),
+                                "regions": int(self.stats.get("mem_yara_regions_scanned", 0)),
+                                "denied": int(self.stats.get("mem_yara_regions_denied", 0)),
+                                "hits": int(self.stats.get("mem_yara_hits", 0))}
         }
 
 
@@ -1967,7 +2073,9 @@ def add_arguments(ap):
     ap.add_argument("--infostealer-scan", action="store_true",
                     help="снимок инфостилер-маркеров по именам (Login Data/Cookies/Local State/logins.json/key4.db/signons.sqlite/web data вне каталогов профилей браузеров). НЕ RestartManager API (граница слайса, честно); default: не проверяем")
     ap.add_argument("--drivers-ioc", action="store_true",
-                    help="список загруженных драйверов ядра (EnumDeviceDrivers file-path+sha256) vs offline IOC-набор (пуст по умолчанию, дополняется env STONEWALL_DRIVER_IOC_EXTRA=sha,… пример-контур; реальный LOLDrivers download-контур позже — честно)")
+                    help="список загруженных драйверов ядра (EnumDeviceDrivers file-path+sha256) vs offline IOC-набор (пуст по умолчанию, env STONEWALL_DRIVER_IOC_EXTRA=sha,… пример-контур; реальный LOLDrivers download-контур позже — честно)")
+    ap.add_argument("--memory-yara", action="store_true",
+                    help="YARA только по приватным RX/RWX регионам процессов (winmem.suspicious_regions; 16МБ/регион, 5с таймаут/регион, parallel ThreadPool; --no-memory → не смотрели; yara-python на этом слайсе, crate yara-x памяти — когда engine flips #5, честно)")
     ap.add_argument("--baseline", nargs="?", const="<data>/baseline.json", default=None, metavar="ФАЙЛ",
                     help="дельта автозагрузки против снимка baseline.json (WARN новые persistence); без пути — <папка данных>/baseline.json. Снимок пишется каждый запуск.")
     ap.add_argument("--engine-bases", choices=["py", "rust"], default="py",
