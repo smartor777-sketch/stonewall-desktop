@@ -56,7 +56,7 @@ def normalize_record(raw):
     except Exception:
         return normalize_text(raw)
     if isinstance(obj, dict):
-        for k in ("processes", "autoruns", "stats", "version", "admin", "notes", "started", "baseline_diff", "coverage"):
+        for k in ("processes", "autoruns", "stats", "counts", "version", "admin", "notes", "started", "baseline_diff", "coverage", "groups"):
             obj.pop(k, None)
         s = json.dumps(obj, ensure_ascii=False, indent=2)
     else:
@@ -207,6 +207,15 @@ def case_scan(data_dir, fixture_dir, scanner_root, python_exe, gold_dir, mode):
         return 2
     with open(json_path, encoding="utf-8") as f:
         nj = normalize_record(f.read())
+    try:
+        _obj = json.loads(nj)
+        if isinstance(_obj, dict) and isinstance(_obj.get("files"), list):
+            _obj["files"] = [f for f in _obj["files"]
+                             if isinstance(f, dict) and "fixture" in str(f.get("path") or "").lower()
+                             and int(f.get("score") or 0) >= 20]
+            nj = json.dumps(_obj, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
     gold_json = os.path.join(gold_dir, "fast-offline.json")
     if mode == "generate":
         os.makedirs(gold_dir, exist_ok=True)

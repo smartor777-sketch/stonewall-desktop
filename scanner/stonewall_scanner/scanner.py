@@ -535,6 +535,40 @@ class Scanner:
             except Exception:
                 pass
 
+    def group_view(self):
+        """Свертка находок по группам (имя): score группы = max по экземплярам, НЕ сумма
+        (30 вкладок Chrome — одна строка с max-баллом, не 30 строк шума и не 30×сумма).
+        reasons группы: дедуп по тексту, берём max abs по экземплярам (та же политика, что `add` файл/процесс)."""
+        groups = {}
+        for fi in self.files.values():
+            nm = os.path.basename(fi.path).lower() or fi.path.lower()
+            g = groups.setdefault(("file", nm), {"name": nm, "kind": "файл", "count": 0, "score": 0,
+                                                  "max_level": "", "reasons": {}, "sample": fi.path})
+            g["count"] += 1
+            if fi.score > g["score"]:
+                g["score"], g["sample"] = fi.score, fi.path
+            for text, pts in (fi.reasons or {}).items():
+                cur = g["reasons"].get(text, 0)
+                if abs(pts) > abs(cur):
+                    g["reasons"][text] = pts
+            g["max_level"] = level(g["score"])[1] or level(g["score"])[0] or "info"
+        for pi in self.procs:
+            nm = (pi.name or "unknown").lower()
+            g = groups.setdefault(("proc", nm), {"name": nm, "kind": "процесс", "count": 0, "score": 0,
+                                                 "max_level": "", "reasons": {}, "sample": pi.exe or f"pid {pi.pid}"})
+            g["count"] += 1
+            if pi.score > g["score"]:
+                g["score"], g["sample"] = pi.score, pi.exe or f"pid {pi.pid}"
+            for text, pts in (pi.reasons or {}).items():
+                cur = g["reasons"].get(text, 0)
+                if abs(pts) > abs(cur):
+                    g["reasons"][text] = pts
+            g["max_level"] = level(g["score"])[1] or level(g["score"])[0] or "info"
+        out = sorted(groups.values(), key=lambda g: -g["score"])
+        for g in out:
+            g["reasons"] = dict(sorted(g["reasons"].items(), key=lambda kv: -abs(kv[1]))[:8])
+        return out
+
     def coverage_view(self):
         def block(status, detail):
             return {"status": status, "detail": detail}
@@ -1498,6 +1532,7 @@ class Scanner:
             "autoruns": self.autoruns,
             "baseline_diff": self.baseline_diff,
             "coverage": self.coverage_view(),
+            "groups": self.group_view(),
         }
 
 
@@ -1681,6 +1716,10 @@ def render_html(sc, files, procs):
     parts.append(f"<div class='summary'><h2>Покрытие этой проверки</h2><p class='muted'>Вердикт покрытия: <b>{esc(str(cov.get('verdict')))}</b>"
                  f" (режим {esc(str(cov.get('mode')))}, админ: {'да' if cov.get('admin') else 'нет'}). "
                  "Не нашли — не значит не смотрели: каждый блок честно помечен.</p><ul>" + cov_rows + "</ul></div>")
+    grp = sc.group_view()
+    if grp:
+        rows = "".join(f"<li><b>{esc(str(g.get('kind')))} {esc(str(g.get('name')))}</b> — max <b>{int(g.get('score') or 0)}</b> ({esc(str(g.get('max_level') or ''))}, {int(g.get('count') or 0)} шт.) — {esc(str(g.get('sample')))}</li>" for g in grp)
+        parts.append(f"<div class='summary'><h2>Группы (max по экземплярам, не сумма)</h2><ul>" + rows + "</ul></div>")
     if sc.notes:
         parts.append("<h2>Ограничения этой проверки</h2><div class='notes'><ul>"
                      + "".join(f"<li>{esc(n)}</li>" for n in sc.notes) + "</ul></div>")
