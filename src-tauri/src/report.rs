@@ -55,6 +55,8 @@ pub struct ScanResult {
     pub notes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<serde_json::Value>,
     pub findings: Vec<UiFinding>,
     pub log_tail: Vec<String>,
 }
@@ -237,6 +239,7 @@ pub fn parse_report(
         },
         notes,
         coverage: value.get("coverage").cloned(),
+        groups: value.get("groups").cloned(),
         findings,
         log_tail,
     }

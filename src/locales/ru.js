@@ -43,6 +43,7 @@ export const messages = {
   scanCancelled: 'Проверка прервана пользователем.',
   exitCode: 'Код возврата',
   coverage: 'Покрытие этой проверки',
+  groups: 'Группы (max по экземплярам, не сумма)',
   updateDbBusy: 'Обновляю базы…',
   keySaved: 'Ключ сохранён',
   vtKeyPrompt: 'Нет ключа VirusTotal. Введите его, чтобы проверять файлы онлайн.',

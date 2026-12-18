@@ -396,6 +396,19 @@ function renderSummary(result) {
       `${escapeHtml(k)}: ${escapeHtml(v && v.status ? v.status : '')} — ${escapeHtml(v && v.detail ? v.detail : '')}`)).join('<br>');
     element.insertAdjacentHTML('beforeend', `<p class="note ${escapeHtml(badge)}">${escapeHtml(t('coverage'))}: <b>${escapeHtml(cov.verdict)}</b> (${escapeHtml(cov.mode || '')}, admin: ${cov.admin ? t('yes') : t('no')})<br>${blockLines}</p>`);
   }
+
+  const groups = Array.isArray(result.groups) ? result.groups : [];
+  if (groups.length) {
+    const rows = groups.slice(0, 12).map(g => {
+      const name = escapeHtml(g && g.name ? g.name : '?');
+      const kind = escapeHtml(g && g.kind ? g.kind : '');
+      const score = g && g.score ? Number(g.score) : 0;
+      const lvl = { 80: 'danger', 40: 'warn' }[score >= 80 ? 80 : (score >= 40 ? 40 : 0)] || 'info';
+      return `<li><b>${name}</b> [${kind}] — max <b>${score}</b> (${lvl}), ${g && g.count ? g.count : 0} шт. — ${escapeHtml(g && g.sample ? g.sample : '')}</li>`;
+    }).join('');
+    const total = groups.reduce((s, g) => s + (g && g.count ? g.count : 0), 0);
+    element.insertAdjacentHTML('beforeend', `<p class="note info">${escapeHtml(t('groups'))}: <b>${groups.length}</b> групп, ${total} шт. всего (max по экземплярам, <b>не сумма</b>)<ul>${rows}</ul></p>`);
+  }
 }
 
 function sanitizeNote(text) {

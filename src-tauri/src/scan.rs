@@ -108,6 +108,7 @@ fn cancelled_result(log_tail: Vec<String>) -> ScanResult {
         stats: ScanStats::default(),
         notes: vec!["Проверка прервана пользователем.".to_string()],
         coverage: None,
+        groups: None,
         findings: Vec::new(),
         log_tail,
     }
