@@ -14,6 +14,7 @@ fn main() {
     let mut imphash_of: Option<String> = None;
     let mut yara_of: Option<String> = None;
     let mut yara_custom_dir: Option<String> = None;
+    let mut yara_rule: Option<String> = None;
     let mut imphash_dump: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut fast = false;
@@ -28,6 +29,7 @@ fn main() {
             "--contains" => contains = args.next(),
             "--imphash-contains" => imphash_contains = args.next(),
             "--yara-of" => { yara_of = args.next(); }
+            "--yara-rule" => { yara_rule = args.next(); }
             "--yara-custom-dir" => { yara_custom_dir = args.next(); }
             "--imphash-of" => imphash_of = args.next(),
             "--imphash-dump" => imphash_dump = args.next(),
@@ -70,17 +72,25 @@ fn main() {
         return;
     }
     if let Some(p) = yara_of {
-        let custom_dir = yara_custom_dir.as_deref().map(PathBuf::from).or_else(|| std::env::var("STONEWALL_RULES_CUSTOM_DIR").ok().filter(|s| !s.is_empty()).map(PathBuf::from));
-        let use_custom = custom_dir.as_ref().map(|d| !stonewall_core::custom_rule_files(d).is_empty()).unwrap_or(false);
-        let names = if use_custom {
-            stonewall_core::yara_matches_custom(custom_dir.as_deref().unwrap(), &std::fs::read(&p).unwrap_or_default())
+        // B4: per-rule meta (30..100 default 70, python apply_yara контракт) — текст правила компилируется crate (путь #5).
+        let data = std::fs::read(&p).unwrap_or_default();
+        let (names, meta): (Vec<String>, Vec<i64>) = if yara_custom_dir.as_ref().map(|d| !stonewall_core::custom_rule_files(std::path::Path::new(d)).is_empty()).unwrap_or(false) {
+            // custom-dir: per-file .yar тексты, clash-only префикс #4b, per-rule meta из текста своего файла
+            stonewall_core::yara_matches_custom_scored(std::path::Path::new(&yara_custom_dir.clone().unwrap()), &data).into_iter().unzip()
         } else {
-            let yara_file = std::path::Path::new(&p).with_file_name("eicar.yar");
-            let rul = std::fs::read_to_string(&yara_file).unwrap_or_default();
-            stonewall_core::yara_matches(&rul, &std::fs::read(&p).unwrap_or_default())
+            // sibling eicar.yar (путь #5) ИЛИ --yara-rule <rule.yar> (тот же текст-источник, явный файл для live-evidence)
+            let rule_text = match yara_rule.as_deref() {
+                Some(rp) => std::fs::read_to_string(rp).unwrap_or_default(),
+                None => {
+                    let yara_file = std::path::Path::new(&p).with_file_name("eicar.yar");
+                    std::fs::read_to_string(&yara_file).unwrap_or_default()
+                }
+            };
+            stonewall_core::yara_scan_scored(&rule_text, &data).into_iter().unzip()
         };
-        let fnm = Path::new(&p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-        println!("{}", serde_json::to_string(&serde_json::json!({"file": fnm, "yara_matches": names})).expect("json"));
+        let yara_meta: Vec<serde_json::Value> = names.iter().zip(meta.iter()).map(|(n, s)| serde_json::json!({"rule": n, "score": s})).collect();
+        let fnm = std::path::Path::new(&p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        println!("{}", serde_json::to_string(&serde_json::json!({"file": fnm, "yara_matches": names, "yara_meta": yara_meta})).expect("yara json"));
         return;
     }
     if let Some(v) = imphash_contains {

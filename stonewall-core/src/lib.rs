@@ -211,37 +211,78 @@ use std::io::Read;
 use sha2::Digest;
 
 
-/// Та же таблица уровней, что `level(score)` в Python: >=80 danger, >=40 warn.
-/// Слайс #5 (YARA-X): паритет с python `yara-python` на общем тексте правила (tests/golden/eicar.yar).
-/// имена сработавших правил (identifier) для байтов данных.
-pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
+/// B4: per-rule meta score (30..100, default 70 — python apply_yara контракт: int(meta.get("score", 70)) → max(30,min(100,score)))
+/// из текста правила, который crate компилирует через yara-x (sibling eicar.yar / --yara-rule / custom .yar / db text sources).
+/// Честно: yara-x 0.14 MatchRule НЕ даёт meta accessor (E-mark — парсим «meta:» блок текста правила руками; когда yara-x даст meta → микро, не выдумываю API);
+/// XOR-compiled bytecode rules.yarc (yara-python rules.save формат, tests/golden/scan_data/db/rules.yarc = байткод) crate НЕ грузит (yara-x не читает yara-python байткод — помечено будущее; текст-источники правил — да).
+/// flat file-wide text.find("score") (B3) заменён per-rule meta блоком: правило БЕЗ score meta → 70 (fixture eicar.yar без meta → harness gold байт-идентично rc0).
+pub fn yara_rule_meta_score(source_text: &str, rule_id: &str) -> i64 {
+    yara_rule_meta_block(source_text, rule_id).unwrap_or(70)
+}
+
+/// Some(score) когда в source_text есть блок «rule <rule_id>» (BOM-tolerant), даже без score meta (→70); None когда блока нет (default path).
+fn yara_rule_meta_block(source_text: &str, rule_id: &str) -> Option<i64> {
+    let text = source_text.strip_prefix('\u{feff}').unwrap_or(source_text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut start: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with("rule ") {
+            let rest = t.trim_start_matches("rule").trim_start();
+            let name = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
+            if name == rule_id { start = Some(i); break; }
+        }
+    }
+    let start = start?;
+    let mut in_meta = false;
+    for (i, line) in lines[start..].iter().enumerate() {
+        let t = line.trim();
+        if i > 0 && (t.starts_with("strings:") || t.starts_with("condition:") || t.starts_with("rule ")) { break; }
+        if t.starts_with("meta:") { in_meta = true; continue; }
+        if in_meta {
+            if let Some(pos) = t.find("score") {
+                let after = &t[pos + 5..];
+                if after.contains("0x") || after.contains("0X") { return Some(70); }
+                let digits: String = after.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(v) = digits.parse::<i64>() { return Some(v.max(30).min(100)); }
+                return Some(70);
+            }
+        }
+    }
+    Some(70)
+}
+
+/// B4: скомпилировать source_text через yara-x (тот же путь #5) и вернуть (rule_id, per-rule meta score 30..100 default 70) для каждого сработавшего правила.
+pub fn yara_scan_scored(source_text: &str, data: &[u8]) -> Vec<(String, i64)> {
     let debug = std::env::var("STONEWALL_YARA_DEBUG").is_ok();
-    let mut names: Vec<String> = Vec::new();
+    let mut out: Vec<(String, i64)> = Vec::new();
     let mut compiler = yara_x::Compiler::new();
     if compiler.add_source(source_text).is_err() {
-        if debug {
-            eprintln!("[yara-x] add_source rejected source_text (len={})", source_text.len());
-        }
-        return names;
+        if debug { eprintln!("[yara-x] add_source rejected source_text (len={})", source_text.len()); }
+        return out;
     }
     let rules = compiler.build();
     let mut scanner = yara_x::Scanner::new(&rules);
     let results = match scanner.scan(data) {
         Ok(r) => r,
         Err(e) => {
-            if debug {
-                eprintln!("[yara-x] scan error: {:?}", e);
-            }
-            return names;
+            if debug { eprintln!("[yara-x] scan error: {:?}", e); }
+            return out;
         }
     };
     for r in results.matching_rules() {
-        names.push(r.identifier().to_string());
+        let id = r.identifier().to_string();
+        out.push((id.clone(), yara_rule_meta_score(source_text, &id)));
     }
-    if debug {
-        eprintln!("[yara-x] source_len={} data_len={} match_count={}", source_text.len(), data.len(), names.len());
-    }
-    names
+    if debug { eprintln!("[yara-x] source_len={} data_len={} scored_count={}", source_text.len(), data.len(), out.len()); }
+    out
+}
+
+/// Та же таблица уровней, что `level(score)` в Python: >=80 danger, >=40 warn.
+/// Слайс #5 (YARA-X): паритет с python `yara-python` на общем тексте правила (tests/golden/eicar.yar).
+/// имена сработавших правил (identifier) для байтов данных (B4: обёртка над yara_scan_scored — имена only; A4b hits остаётся names-only).
+pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
+    yara_scan_scored(source_text, data).into_iter().map(|(n, _)| n).collect()
 }
 
 pub fn custom_rule_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -261,12 +302,19 @@ pub fn custom_rule_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 pub fn yara_matches_custom(dir: &std::path::Path, data: &[u8]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+    yara_matches_custom_scored(dir, data).into_iter().map(|(n, _)| n).collect()
+}
+
+/// B4: per-rule meta score (30..100 default 70) + id для custom-dir .yar текстов (тот же путь #5/4b: BOM-tolerant,
+/// clash-only custom_<stem>_<ruleid> префикс, per-file правило-текст → meta блок своего текста).
+pub fn yara_matches_custom_scored(dir: &std::path::Path, data: &[u8]) -> Vec<(String, i64)> {
+    let mut names: Vec<(String, i64)> = Vec::new();
     let files = custom_rule_files(dir);
     if files.is_empty() {
         return names;
     }
     let mut compiler = yara_x::Compiler::new();
+    let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
     let mut any = 0usize;
     for f in &files {
         if let Ok(mut text) = std::fs::read_to_string(f) {
@@ -306,7 +354,7 @@ pub fn yara_matches_custom(dir: &std::path::Path, data: &[u8]) -> Vec<String> {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            if compiler.add_source(patched.as_str()).is_ok() { any += 1; }
+            if compiler.add_source(patched.as_str()).is_ok() { any += 1; texts.push((f.clone(), patched)); }
         }
     }
     if any == 0 {
@@ -319,7 +367,10 @@ pub fn yara_matches_custom(dir: &std::path::Path, data: &[u8]) -> Vec<String> {
         Err(_) => return names,
     };
     for r in results.matching_rules() {
-        names.push(r.identifier().to_string());
+        let id = r.identifier().to_string();
+        // пер-правило meta: ищем текст файла, в котором есть блок «rule <id>» (после patch), иначе 70 default
+        let pts = texts.iter().find_map(|(_f, t)| yara_rule_meta_block(t, &id)).unwrap_or(70);
+        names.push((id, pts));
     }
     names
 }
@@ -962,24 +1013,21 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
                 let mut imphash = String::new();
                 if is_pe { imphash = imphash_of_file(Path::new(&p2)); }
                 let mut yara: Vec<String> = Vec::new();
-                let mut meta_score: i64 = 70;
+                let mut yara_pts: i64 = 0;
                 if let Some(parent) = Path::new(&p2).parent() {
                     let sibling = parent.join("eicar.yar");
                     if sibling.exists() {
                         if let Ok(text) = std::fs::read_to_string(&sibling) {
-                            if let Some(start) = text.find("score") {
-                                let after = &text[start + 5..];
-                                let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-                                if let Ok(v) = digits.parse::<i64>() { meta_score = v.max(30).min(100); }
-                            }
-                            yara = yara_matches(&text, &data2);
+                            // B4: per-rule meta score (30..100 default 70 — python apply_yara контракт) из текста
+                            // правила, которое crate компилирует (sibling eicar.yar путь #5); НЕ flat file-wide text.find("score").
+                            for (name, pts) in yara_scan_scored(&text, &data2) { yara.push(name); yara_pts += pts; }
                         }
                     }
                 }
                 let mut score: i64 = 0;
                 let mut reasons: Vec<(i64, String)> = Vec::new();
                 for (pts, r) in name_reasons(&name2, "", false, is_pe) { score += pts; reasons.push((pts, r)); }
-                if !yara.is_empty() { score += meta_score; reasons.push((meta_score, format!("Совпадение с правилом YARA «{}»", yara.join(", ")))); }
+                if !yara.is_empty() { score += yara_pts; reasons.push((yara_pts, format!("Совпадение с правилом YARA «{}»", yara.join(", ")))); }
                 (p2, data2, size, name2, yara, score, reasons, imphash)
             });
             handles.push(h);
