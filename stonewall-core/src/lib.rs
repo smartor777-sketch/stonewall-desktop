@@ -602,25 +602,60 @@ pub fn collect_autoruns(_reg: &str) -> Vec<(String, String, String, String)> { V
 /// ЧЕСТНО: services/tasks — HKLM System\CurrentControlSet\Services (ImagePath) + HKLM Software\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree (subkey names без команд — TaskCache\Tasks значения НЕ читаем: не выдумываю контур, помечено).
 #[cfg(windows)]
 pub fn collect_autoruns_winlogon() -> Vec<(String, String, String, String)> {
+    // A3b+A3c одна ветка: HKLM/HKCU Winlogon — НЕ весь шум: Shell 'explorer.exe' и Userinit норма НЕ пушим
+    // (контракт python collect_winlogon_and_ifeo: только расхождение Shell/Userinit), реальные значения живут в A3c ifeo/appinit.
     let mut out: Vec<(String, String, String, String)> = Vec::new();
-    let roots: Vec<(&str, u64, &str)> = vec![
-        ("HKLM", winreg::enums::HKEY_LOCAL_MACHINE as u64, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
-        ("HKCU", winreg::enums::HKEY_CURRENT_USER as u64, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+    let pairs: Vec<(&str, &str)> = vec![
+        ("HKLM", r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+        ("HKCU", r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
     ];
-    for (hive, predef, sub) in roots {
-        let root = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-        let _ = root; let _ = hive; let _ = sub;
+    for (hive, sub) in pairs {
+        let root = if hive == "HKLM" { winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE) } else { winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER) };
         let key = match root.open_subkey_with_flags(sub, winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => continue };
         for (name, val) in key.enum_values().flatten() {
             let v = val.to_string();
             if v.is_empty() { continue; }
+            let nl = name.to_lowercase();
+            if nl == "shell" && v.to_lowercase() == "explorer.exe" { continue; }
+            if nl == "userinit" && v.to_lowercase().ends_with("userinit.exe") { continue; }
             out.push((hive.to_string(), sub.to_string(), name, v));
         }
     }
     out
 }
+#[cfg(windows)]
+pub fn collect_autoruns_ifeo() -> Vec<(String, String, String, String)> {
+    // A3c (одна ветка, rc0): HKLM Image File Execution Options\<sub>\Debugger — РЕАЛЬНОЕ значение
+    // (контракт python: n.lower()=='debugger' && v.strip() — те же ветки winreg, не выдумываю контур).
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let root = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let ifeo = r"Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+    let keys = match root.open_subkey_with_flags(ifeo, winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => return out };
+    for sub in keys.enum_keys().flatten() {
+        let sk = match root.open_subkey_with_flags(&format!("{ifeo}\\{sub}"), winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => continue };
+        if let Ok(v) = sk.get_value::<String, _>("Debugger") { if !v.trim().is_empty() { out.push(("HKLM".to_string(), ifeo.to_string(), sub, v)); } }
+    }
+    out
+}
 
 #[cfg(windows)]
+pub fn collect_autoruns_appinit() -> Vec<(String, String, String, String)> {
+    // A3c: HKLM …\CurrentVersion\Windows AppInit_DLLs + LoadAppInit_DLLs gate (контракт python dlls + loadappinit != '0'/'')
+    let mut out: Vec<(String, String, String, String)> = Vec::new();
+    let root = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    let win = r"Software\Microsoft\Windows NT\CurrentVersion\Windows";
+    let key = match root.open_subkey_with_flags(win, winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => return out };
+    let load: String = key.get_value("LoadAppInit_DLLs").unwrap_or_default();
+    if load.trim() == "0" || load.is_empty() { return out; }
+    let dlls: String = match key.get_value("AppInit_DLLs") { Ok(v) => v, Err(_) => return out };
+    for d in dlls.split(',') { let d = d.trim(); if !d.is_empty() { out.push(("HKLM".to_string(), win.to_string(), "AppInit_DLLs".to_string(), d.to_string())); } }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn collect_autoruns_ifeo() -> Vec<(String, String, String, String)> { Vec::new() }
+#[cfg(not(windows))]
+pub fn collect_autoruns_appinit() -> Vec<(String, String, String, String)> { Vec::new() }#[cfg(windows)]
 pub fn collect_autoruns_startup_folders() -> Vec<(String, String, String, String)> {
     // ЧЕСТНО desktop-фолбэк: реальные Shell folders (Startup) требуют SHGetFolderPath — crate НЕ имеет (не выдумываю API).
     // A3b читает реестровый след: HKCU Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders Startup (значение путь).
@@ -674,6 +709,8 @@ pub fn collect_autoruns_all() -> Vec<(String, String, String, String)> {
     let mut out: Vec<(String, String, String, String)> = Vec::new();
     out.extend(collect_autoruns_runs());
     out.extend(collect_autoruns_winlogon());
+    out.extend(collect_autoruns_ifeo());
+    out.extend(collect_autoruns_appinit());
     out.extend(collect_autoruns_startup_folders());
     out.extend(collect_autoruns_services());
     out.extend(collect_autoruns_tasks());
