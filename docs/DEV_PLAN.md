@@ -380,7 +380,7 @@ stonewall-desktop/    # вызывает stonewall-core напрямую, без
 
 
 ### 7.2 заимствования из smoky (digital-bombyx, просмотр 18.12; по приоритету)
-- [ ] (i) exit-code 0/1/2 наружу: python `cli.py scan`/`--self-check` rc + desktop `ReportResult.rc` (01/02/03) frontend scanComplete — дёшево, контракт для скриптов.
+- [x] (i) exit-code 0/1/2 наружу: python `cli.py scan`/`--self-check` rc (write_report 2/1/0, `sys.exit(main())`) + desktop `ScanResult.exit_code` заполняется из кода возврата python-процесса (`scan.rs` status.code) + frontend `src/main.js` `renderResult` показывает «Код возврата: 0/1/2 — …» в scan-summary (locale `exitCode` ru/en; GUI process-exit не делаем — desktop не CLI, «наружу» = видимый статус в окне, честно отмечено). rc-поле не TODO — живое.
 - [ ] (ii) скор группы = max по экземплярам, не сумма (30 вкладок Chrome не тревога) — файл-scan сейчас per-file уникальные; применить на process-triage when wired. микро-пометка.
 - [x] (iii) подписан → INFO clamp: `FileFinding.score` min(40) если `sig_status=="Valid"` и нет strong-индикаторов (`-enc`/IEX/`certutil -urlcache`/download-and-run/`rundll32 \\`/`regsvr32 /i:http`) — после слайса #4 подписи станет правило понижения (поля уже есть). py_compile ок; применён к python score path.
 - [ ] baseline-diff снимок: autoruns/services/tasks/ports/exclusions/admins `baseline.json` per run → следующий запуск показывает добавленное/удалённое (WARN новые persistence); у нас verdict_cache для инкремента, «что появилось за неделю» нет.

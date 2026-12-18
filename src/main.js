@@ -381,6 +381,13 @@ function renderSummary(result) {
     'beforeend',
     notes.length ? notes.map((note) => `<p class="note">${escapeHtml(sanitizeNote(localizeValue(note)))}</p>`).join('') : '',
   );
+
+  const rc = result.exitCode ?? (result.status === 'cancelled' ? -1 : null);
+  if (rc !== null) {
+    const rcLabels = { 0: t('scanOk'), 1: t('scanWarn'), 2: t('scanDanger') };
+    const rcText = rc === -1 ? t('scanCancelled') : (rcLabels[rc] ?? `${rc}`);
+    element.insertAdjacentHTML('beforeend', `<p class="note rc">${escapeHtml(t('exitCode'))}: <b>${rc}</b> — ${escapeHtml(rcText)}</p>`);
+  }
 }
 
 function sanitizeNote(text) {
