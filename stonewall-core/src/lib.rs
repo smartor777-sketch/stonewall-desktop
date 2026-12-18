@@ -586,7 +586,22 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
     // из sibling eicar.yar meta score (контракт apply_yara: int(meta.score) capped max(30,min(100,score)) default 70),
     // не фикс-70 — настоящий meta-разбор правила (yara-x MatchRule has no meta accessor в 0.14 → парсим "meta:" блок
     // текста правила руками, честно; когда yara-x даст meta — микро, не выдумываю API).
+    // A2c (этот ход): scan_report принимает НЕ только явные paths — когда paths пуст И fast/paths_only,
+    // он сам собирает пути через collect_files(root=current_dir, increment, data_dir) (директория-скан A2b персист
+    // индекс rc0 → per-file B3), т.е. директория-путь без python для paths-only/fast (оркестрация run()/collect_* winreg/
+    // scan_memory/vt/fim/html — A3/A4/F остаются python честно). НЕ ThreadPool поверх collect (B3 scope-pool per-file paths).
     let mut files: Vec<FileFinding> = Vec::new();
+    let mut paths: Vec<String> = paths.to_vec();
+    if paths.is_empty() && (fast || paths_only) {
+        // директория-скан: root = текущий рабочий каталог (crate вызывается из desktop scan_blocking с data_dir;
+        // сканируем cwd (desktop запускает scan из repo/workdir) — честно: root НЕ flag (--collect-files-root отдельно),
+        // A2c цель = "paths не заданы, fast/paths-only: crate сам нашёл файлы и проверил" (не выдумываю --scan-root флаг).
+        let cwd = std::env::current_dir().unwrap_or_default();
+        if cwd.exists() && cwd.is_dir() {
+            let collected = collect_files(&cwd, increment, data_dir);
+            paths.extend(collected);
+        }
+    }
     let exists_pe: Vec<(String, Vec<u8>, u64, String)> = paths.iter().filter_map(|p| {
         let pb = Path::new(p);
         let name = pb.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();

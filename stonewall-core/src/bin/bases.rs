@@ -80,7 +80,9 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"found": found, "sha": sha.to_lowercase()})).expect("json"));
         return;
     }
-    if !paths.is_empty() {
+    if !paths.is_empty() || fast || paths_only {
+        // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
+        // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let report = stonewall_core::scan_report(&dir, &paths, fast, paths_only, increment);
         println!("{}", serde_json::to_string(&report).expect("scan report json"));
         return;
