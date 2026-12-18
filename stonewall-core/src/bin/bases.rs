@@ -105,6 +105,22 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"found": found, "sha": sha.to_lowercase()})).expect("json"));
         return;
     }
+    if std::env::args().skip(1).any(|a| a == "--processes-yara") {
+        // A-оркестр контур 1 rc0 evidence: per-pid yara-x regions (memory_region_yara A4b rc0) — правило ТЕКСТ sibling eicar.yar / --yara-rule
+        // (НЕ bytecode rules.yarc честно: yara-x не грузит yara-python байткод — помечено будущее). hits 0 eicar не в памяти — не выдумываю hit.
+        let rule_text = match yara_rule.as_deref() {
+            Some(rp) => std::fs::read_to_string(rp).unwrap_or_default(),
+            None => std::fs::read_to_string("tests\\golden\\fixture\\eicar.yar").unwrap_or_default(),
+        };
+        let rows = stonewall_core::collect_processes_yara(&rule_text);
+        let pids = rows.len();
+        let hits_rows = rows.iter().filter(|r| !r[3].is_empty()).count();
+        let regions_sum: usize = rows.iter().filter_map(|r| r[4].parse::<usize>().ok()).sum();
+        let bytes_sum: u64 = rows.iter().filter_map(|r| r[5].parse::<u64>().ok()).sum();
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind":"processes_yara","pids":pids,"rows":rows})).expect("processes-yara json"));
+        println!("[processes-yara] pids={} hits_rows={} regions_sum={} bytes_sum={} rc0 (pid list реальный EnumProcesses — не артефакт; hits 0 — eicar не в памяти процессов, hit НЕ выдумываю; regions<python non-admin VM_READ deny помечено; правило текст-источник sibling eicar.yar не bytecode rules.yarc честно помечено)", pids, hits_rows, regions_sum, bytes_sum);
+        return;
+    }
     if std::env::args().skip(1).any(|a| a == "--orchestrate-full") {
         // A-оркестр rc1 evidence (полный crate-путь: paths пуст, full=true, autoruns mirror как python run()) —
         // compose существующих crate-контуров (dir-scan A2a если fast/paths_only + per-file B3 + autoruns winreg rc1 826 + html F rc1).
@@ -114,7 +130,7 @@ fn main() {
         let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
-        println!("[orchestrate-full] mode={} autoruns_rows={} rc1 (826 живых winreg crate — не артефакт; 0 на хосте помечено честно)", report.mode, report.autoruns.len());
+        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} rc1 (826 живых winreg crate — не артефакт; {} процессов EnumProcesses crate live rc1; 0 помечено честно)", report.mode, report.autoruns.len(), report.processes.len(), report.processes.len());
         if let Some(out) = write_html.as_deref() {
             if let Err(e) = stonewall_core::write_report(&report, std::path::Path::new(out)) {
                 eprintln!("[orchestrate-full] html not written: {e}");

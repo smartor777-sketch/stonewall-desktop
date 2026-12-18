@@ -49,6 +49,9 @@ pub struct ScanOptions {
     pub paths_only: bool,
     #[serde(default)]
     pub autoruns_all: bool,
+    /// A-оркестр контур 1 (future UI-флаг default off; desktop full-run компонует процессы через full=true уже rc1 — поле для явного флага UI позже).
+    #[serde(default)]
+    pub processes_all: bool,
 }
 
 #[derive(Clone, Serialize)]

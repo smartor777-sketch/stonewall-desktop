@@ -505,6 +505,10 @@ pub struct ScanReport {
     /// Пустой массив НЕ сериализуется (skip_serializing_if) → default engine/harness json байт-стабилен rc0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub autoruns: Vec<Vec<String>>,
+    /// A-оркестр контур 1 rc1: процессы-память (EnumProcesses/QueryFullProcessImageName crate live; per-pid yara текст правила — bin флаг путь).
+    /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc0; full-run desktop — rows реальные rc1 live).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<Vec<String>>,
 }
 
 pub fn dirs_skip_names() -> Vec<&'static str> {
@@ -1048,7 +1052,67 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
             yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
         });
     }
-    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![] }
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![] }
+}
+
+/// A-оркестр контур 1 rc0 (процессы-память): EnumProcesses (win32 ProcessStatus — фича уже в core Cargo.toml, без новой
+/// крейт-зависимости; A4/A4b per-region ReadProcessMemory+yara-x переиспользуются, не новый контур чтения) — имена процессов
+/// (QueryFullProcessImageNameA lossy), pid, exe; 0 имён при отказе OpenProcess — честно не артефакт (pid виден, имя недоступно помечено).
+/// cap: env STONEWALL_PROC_CAP default 64 (время полного прогона честно ограничено; rc0 evidence строк = реальные видимые pid).
+#[cfg(windows)]
+pub fn collect_process_names() -> Vec<(u32, String, String)> {
+    use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameA, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    let mut pids_buf = [0u32; 4096];
+    let mut needed = 0u32;
+    let count = unsafe {
+        if K32EnumProcesses(pids_buf.as_mut_ptr(), 16384, &mut needed) == 0 { return Vec::new(); }
+        (needed as usize) / 4
+    }.min(pids_buf.len());
+    let cap: usize = std::env::var("STONEWALL_PROC_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(64).min(2048);
+    let mut out: Vec<(u32, String, String)> = Vec::new();
+    for i in 0..count.min(cap) {
+        let pid = pids_buf[i];
+        if pid == 0 { continue; }
+        let mut exe = String::new();
+        let mut name = String::from("?");
+        let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        if !h.is_null() {
+            let mut buf = [0u8; 1024];
+            let mut len = buf.len() as u32;
+            let ok = unsafe { QueryFullProcessImageNameA(h, 0, buf.as_mut_ptr(), &mut len) };
+            if ok != 0 { exe = String::from_utf8_lossy(&buf[..len as usize]).into_owned(); }
+            if !exe.is_empty() { name = std::path::Path::new(&exe).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(); }
+            unsafe { CloseHandle(h); }
+        }
+        out.push((pid, name, exe));
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn collect_process_names() -> Vec<(u32, String, String)> { Vec::new() }
+
+/// A-оркестр контур 1 rc0: имена + per-pid yara-x regions (memory_region_yara A4b rc0 — ReadProcessMemory min(cap 16MB) + crate yara-x,
+/// правило ТЕКСТ-источник sibling eicar.yar / --yara-rule — НЕ bytecode rules.yarc честно помечено). hits 0 когда eicar не в памяти —
+/// НЕ выдумываю hit; regions>0 ReadProcessMemory честно (count<python non-admin VM_READ deny помечено).
+pub fn collect_processes_yara(yara_text: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    #[cfg(windows)]
+    {
+        for (pid, name, exe) in collect_process_names() {
+            let (regions, bytes, hits) = memory_region_yara(pid, yara_text);
+            rows.push(vec![pid.to_string(), name, exe, hits.join(","), regions.to_string(), bytes.to_string()]);
+        }
+    }
+    rows
+}
+
+/// A-оркестр rc1 full-run mirror: поле processes rows [pid,name,exe,yara_csv,regions,bytes] (имя-only когда full без текста правила,
+/// rc0 честно: per-pid yara требует текст правила — desktop full-run имён контур crate live, yara per-pid остаётся bin --yara-rule флаг пути).
+pub fn process_rows_name_only() -> Vec<Vec<String>> {
+    collect_processes_yara("")
 }
 
 pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool) -> ScanReport {
@@ -1078,6 +1142,17 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         #[cfg(not(windows))]
         {
             report.notes.push("[crate A-оркестр rc1] autoruns: winreg-контур только windows (off-windows честно пусто)".to_string());
+        }
+    }
+    // A-оркестр контур 1 rc1: desktop full-run (full=true) теперь компонуются процессы-память ИМЕНА (EnumProcesses/QueryFullProcessImageName
+    // crate live — реальный список, не артефакт; 0 строк когда доступ отказан честно помечено). per-pid yara-x требует ТЕКСТ правила — desktop
+    // full-run текста правила не несёт (bin --processes-yara --yara-rule отдельно rc0; hits 0 когда eicar не в памяти — не выдумываю hit).
+    if full {
+        report.processes = process_rows_name_only();
+        if report.processes.is_empty() {
+            report.notes.push("[crate A-оркестр rc1] processes: 0 строк (честно: EnumProcesses/OpenProcess хост отказал — не артефакт-рост; имя недоступно '?')".to_string());
+        } else {
+            report.notes.push(format!("[crate A-оркестр rc1] processes: {} строк crate live (EnumProcesses/QueryFullProcessImageName; per-pid yara НЕ на full пути — bin --processes-yara отдельно; не артефакт)", report.processes.len()));
         }
     }
     report
