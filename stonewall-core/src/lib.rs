@@ -217,10 +217,23 @@ use sha2::Digest;
 pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut compiler = yara_x::Compiler::new();
-    if compiler.add_source(source_text).is_err() { return names; }
+    if compiler.add_source(source_text).is_err() {
+        eprintln!("[yara-x] add_source rejected source_text (len={})", source_text.len());
+        return names;
+    }
     let rules = compiler.build();
     let mut scanner = yara_x::Scanner::new(&rules);
-    let results = match scanner.scan(data) { Ok(r) => r, Err(_) => return names };
+    let results = match scanner.scan(data) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[yara-x] scan error: {:?}", e);
+            return names;
+        }
+    };
+    for r in results.matching_rules() {
+        names.push(r.identifier().to_string());
+    }
+    eprintln!("[yara-x] source_len={} data_len={} match_count={}", source_text.len(), data.len(), names.len());
     names
 }
 
