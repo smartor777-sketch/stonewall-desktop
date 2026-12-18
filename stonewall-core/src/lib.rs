@@ -1047,6 +1047,9 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
     ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new() }
 }
 
+pub mod html;
+pub use html::{render_html, write_report, HTML_CSS};
+
 
 // touch:1797536086.2715378
 

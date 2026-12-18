@@ -15,6 +15,7 @@ fn main() {
     let mut yara_of: Option<String> = None;
     let mut yara_custom_dir: Option<String> = None;
     let mut yara_rule: Option<String> = None;
+    let mut write_html: Option<String> = None;
     let mut imphash_dump: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut fast = false;
@@ -31,6 +32,7 @@ fn main() {
             "--yara-of" => { yara_of = args.next(); }
             "--yara-rule" => { yara_rule = args.next(); }
             "--yara-custom-dir" => { yara_custom_dir = args.next(); }
+            "--write-html" => { write_html = args.next(); }
             "--imphash-of" => imphash_of = args.next(),
             "--imphash-dump" => imphash_dump = args.next(),
             "--paths" => { paths = args.next().map(|s| s.split(',').map(|x| x.to_string()).collect()).unwrap_or_default(); }
@@ -107,7 +109,18 @@ fn main() {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let report = stonewall_core::scan_report(&dir, &paths, fast, paths_only, increment);
-        println!("{}", serde_json::to_string(&report).expect("scan report json"));
+        let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+        println!("{json_text}");
+        // F rc0: bin evidence — html рядом с json (тот же render_html контурный путь #F), без флага молчит (default engine путь не задет).
+        if let Some(out) = write_html.as_deref() {
+            match stonewall_core::write_report(&report, std::path::Path::new(out)) {
+                Ok(()) => {
+                    let html = stonewall_core::render_html(&report);
+                    println!("[html] wrote {} bytes -> {}", html.len(), out);
+                }
+                Err(e) => eprintln!("[html] write failed: {e}"),
+            }
+        }
         return;
     }
     if let Some(autoruns_reg) = std::env::args().skip(1).find(|a| a == "--autoruns") {

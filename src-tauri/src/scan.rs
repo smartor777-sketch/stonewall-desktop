@@ -188,6 +188,13 @@ fn scan_blocking(
             if let Err(e) = std::fs::write(&json_path, &json_text) {
                 return Err(format!("Не удалось записать отчёт crate: {e}"));
             }
+            // F rc0: html пишется рядом с json тем же контуром пути (crate gate A2c). report.rs html_path уже
+            // вычислялся из json_path (.with_extension("html")) — теперь реально пишется; ошибка html НЕ
+            // роняет скан (честно: rc0 evidence = bin html bytes; harness html не сравнивает, json gold не задет).
+            let html_path = json_path.with_extension("html");
+            if let Err(e) = stonewall_core::write_report(&report, &html_path) {
+                eprintln!("[crate] html не записан: {e}");
+            }
             let log_tail: Vec<String> = vec!["[crate scan_report] per-file yara-x+imphash+name_reasons (B/B2/B3 rc0); collect: crate A2c cwd when paths empty+fast/paths_only".to_string()];
             return Ok(report::parse_report(
                 &serde_json::from_str(&json_text).unwrap_or(serde_json::Value::Object(serde_json::Map::new())),
