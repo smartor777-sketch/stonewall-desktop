@@ -91,8 +91,14 @@ fn main() {
         }
         return;
     }
+    if let Some(_flag) = std::env::args().skip(1).find(|a| a == "--modules-pid") {
+        // Контур 9 rc9 evidence: снапшот модулей процесса (Toolhelp32 TH32CS_SNAPMODULE) — parity vs python collect_modules (psutil memory_maps пути) для одного pid.
+        let pid = std::env::args().skip(2).find_map(|a| a.parse::<u32>().ok()).unwrap_or(0);
+        let mods = stonewall_core::process_modules(pid);
+        println!("{}", serde_json::to_string(&serde_json::json!({"kind": "process_modules", "pid": pid, "count": mods.len(), "modules": mods})).expect("modules json"));
+        return;
+    }
     if let Some(p) = yara_of {
-        // B4: per-rule meta (30..100 default 70, python apply_yara контракт) — текст правила компилируется crate (путь #5).
         let data = std::fs::read(&p).unwrap_or_default();
         let (names, meta): (Vec<String>, Vec<i64>) = if yara_custom_dir.as_ref().map(|d| !stonewall_core::custom_rule_files(std::path::Path::new(d)).is_empty()).unwrap_or(false) {
             // custom-dir: per-file .yar тексты, clash-only префикс #4b, per-rule meta из текста своего файла
@@ -197,8 +203,12 @@ fn main() {
         } else { None };
         let probe_sigs = std::env::args().any(|a| a == "--probe-signatures");
         // Контур 7 rc7: baseline prev/out (--baseline [path] как python; --baseline-out tmp override — default data_dir/baseline.json).
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone());
+        let memory_yara = std::env::args().any(|a| a == "--memory-yara");
+        // A-оркестр rc9: модули процесса/причины памяти под --memory-yara (python --memory-yara default-off; crate per-pid источник rc5 + modules rc9, автоматический scan_memory не переехал — помечено rc9).
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, memory_yara, probe_sigs, yara_rule_text.clone(), baseline.clone(), baseline_out.clone());
         let yara_hits: usize = report.processes_all.iter().filter(|p| !p.yara.is_empty()).count();
+        let mod_rows: usize = report.processes_all.iter().filter(|p| !p.modules.is_empty()).count();
+        let mod_total: usize = report.processes_all.iter().map(|p| p.modules.len()).sum();
         let sc_hash = report.stats.get("hashdb").and_then(|v| v.as_u64()).unwrap_or(0);
         let sc_rules = report.stats.get("rules").and_then(|v| v.as_u64()).unwrap_or(0);
         let sc_cov = report.coverage.as_ref().and_then(|c| c.get("verdict")).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -207,7 +217,7 @@ fn main() {
         let sc_dur = report.duration_s.as_deref().unwrap_or("");
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
-        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} processes_findings={} fim_rows={} yara_text={} yara_hits_rows={} rc8 (python collect_processes heuristics rc8: Toolhelp/class88 exe/LLI cmdline/remotes + cmd_checks/deleted/office/unsigned; 826 живых winreg crate — не артефакт; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю); sc-counts rc6: hashdb={} rules={} coverage='{}' groups={} baseline={} duration='{}' admin={} (реальные счётчики/покрытие/группы full path — не артефакт; vt_checked=0 честно внешняя фаза)", report.mode, report.autoruns.len(), report.processes_all.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, yara_hits, sc_hash, sc_rules, sc_cov, sc_groups, sc_baseline, sc_dur, report.admin);
+        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} processes_findings={} fim_rows={} yara_text={} yara_hits_rows={} modules_rows_with={} modules_total={} rc9 (python collect_processes heuristics rc8; --memory-yara: per-pid yara-x памяти hits→reason 40 + modules снапшот Toolhelp32 (rc9; python collect_modules всегда self.files — crate per-row modules аддитивно, exe→files rc10; автоматический python scan_memory проход НЕ переехал rc9); 826 живых winreg crate — не артефакт; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю); sc-counts rc6: hashdb={} rules={} coverage='{}' groups={} baseline={} duration='{}' admin={} (реальные счётчики/покрытие/группы full path — не артефакт; vt_checked=0 честно внешняя фаза)", report.mode, report.autoruns.len(), report.processes_all.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, mod_rows, mod_total, yara_hits, sc_hash, sc_rules, sc_cov, sc_groups, sc_baseline, sc_dur, report.admin);
         // Контур 7 rc7: baseline diff evidence (python _baseline_diff 1:1 FIM/строки; autoruns identity crate row vs python str(dict) помечено).
         let bd_ref = report.baseline_diff.as_ref();
         let bd_has2 = bd_ref.and_then(|b| b.get("has_baseline")).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -234,7 +244,7 @@ fn main() {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, None, None, None);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, false, None, None, None);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         if autoruns_all {

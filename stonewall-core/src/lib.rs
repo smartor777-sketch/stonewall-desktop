@@ -590,6 +590,12 @@ pub struct ProcFinding {
     pub reasons: std::collections::BTreeMap<String, i64>,
     pub remotes: Vec<String>,
     pub yara: Vec<String>,
+    /// Контур 9 rc9: загруженные модули процесса (python collect_modules: пути dll/exe/cpl/ocx снапшота памяти,
+    /// порядок как снапшот Toolhelp, дедуп). Аддитивно, [] не сериализуется — default/paths/fast путь байт-стабилен rc9.
+    /// Наполняется ТОЛЬКО под `--memory-yara` crate/desktop (как python `--memory-yara`): python collect_modules всегда
+    /// собирает в self.files, но per-row modules-поля в python as_json.processes НЕТ (crate-поле аддитивно, rc10 exe→files отдельно).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<String>,
     #[serde(skip)]
     pub ppid: u32,
     #[serde(skip)]
@@ -1938,12 +1944,9 @@ fn nt_basename(p: &str) -> String {
 /// фиксированные); cmdline LLI+NtQueryInformationProcess(60)+CommandLineToArgvW; parent = names[ppid];
 /// remotes ESTABLISHED v4/v6; skip pid(0,4,own)/SKIP_PROC_NAMES; делетед exe +30; cmd_checks; office-parent/shell-child
 /// +40; unsigned (PS batch не Valid) с соединениями вне windows/programfiles +10; score=max(0,sum reasons).
-/// ЧЕСТНЫЕ ГРАНИЦЫ rc8: collect_modules (загруженные DLL контексты) и scan_memory (VM_READ регионы/память yara
-/// причины) НЕ переехали — yara/regions/bytes заполняются только A4b per-pid путём orchestrate (пусто на non-admin);
-/// python self.file(pi.exe) регистрирует exe в self.files (файл-группы/скан) — crate report.files/groups файл-ветку
-/// НЕ раздувает (процесс-строки/groups процесс-ветка 1:1); username не в JSON processes (только proc_card html).
+/// ЧЕСТНЫЕ ГРАНИЦЫ rc9: collect_modules СНАПШОТ приехал под `--memory-yara` в processes_all[].modules (двухколоночный ключ не сериализуется пусто; `sc_group_view` модули не трогает; порядок снапшота как python memory_maps). scan_memory причины 40 под тем же флагом per-pid при yara_text Some (A4b rc5 источник). python АВТОМАТИЧЕСКИЙ scan_memory/--memory-yara проход как самостоятельный контур НЕ переехал (rc9 честно помечено), python self.file(pi.exe) exe-регистрация → rc10.
 #[cfg(windows)]
-pub fn collect_processes_structured() -> Vec<ProcFinding> {
+pub fn collect_processes_structured(modules: bool) -> Vec<ProcFinding> {
     let mut procs: Vec<ProcFinding> = Vec::new();
     let mut list = toolhelp_processes();
     list.sort_by_key(|(pid, _)| *pid);
@@ -1956,7 +1959,7 @@ pub fn collect_processes_structured() -> Vec<ProcFinding> {
         let cmdline = proc_cmdline(pu);
         let mut p = ProcFinding {
             pid: pu, name, exe, cmdline, parent: String::new(), score: 0,
-            reasons: std::collections::BTreeMap::new(), remotes: Vec::new(), yara: Vec::new(),
+            reasons: std::collections::BTreeMap::new(), remotes: Vec::new(), yara: Vec::new(), modules: Vec::new(),
             ppid: *ppid, yara_regions: 0, yara_bytes: 0, sig_status: String::new(), signer: String::new(),
         };
         if let Some(r) = remotes.get(&pu) { p.remotes = r.clone(); }
@@ -2015,11 +2018,73 @@ pub fn collect_processes_structured() -> Vec<ProcFinding> {
     for p in &mut procs {
         p.score = p.reasons.values().sum::<i64>().max(0);
     }
+    // Контур 9 rc9: modules-снапшот процесса fill только под memory_yara флаг (perf: 350+ pid Toolhelp; как python collect_modules семантика,
+    // но поле процесса аддитивно — self.files регистрация exe не раздувает report.files rc10; порядок снапшота как python memory_maps order).
+    if modules {
+        for p in &mut procs {
+            if p.modules.is_empty() {
+                p.modules = process_modules(p.pid);
+            }
+        }
+    }
     procs
 }
 
+/// Процесс-модули (контур 9 rc9, python `collect_modules` semantics: psutil memory_maps(grouped=True) пути, фильтр
+    /// dll/exe/cpl/ocx, дедуп; здесь СНАПШОТ модулей по Toolhelp32 TH32CS_SNAPMODULE(8)/Module32FirstW/NextW szExePath
+    /// — список путей per pid в `ProcFinding.modules` (аддитивный ключ), НЕ self.files регистрация (rc10 отдельно).
+    /// Ошибка/доступ → [] честно (не выдумываю библиотеки); non-windows пусто. Для 350+ pid только под `--memory-yara`.
+#[cfg(windows)]
+pub fn process_modules(pid: u32) -> Vec<String> {
+    #[repr(C)]
+    struct ModuleEntry32W {
+        dw_size: u32,
+        th32_module_id: u32,
+        th32_process_id: u32,
+        glb_cnt_usage: u32,
+        proc_cnt_usage: u32,
+        mod_base_addr: usize,
+        mod_base_size: u32,
+        h_module: usize,
+        sz_module: [u16; 256],
+        sz_exe_path: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Module32FirstW(h_snapshot: isize, lpme: *mut ModuleEntry32W) -> i32;
+        fn Module32NextW(h_snapshot: isize, lpme: *mut ModuleEntry32W) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let snap = unsafe { CreateToolhelp32Snapshot(0x8, pid) };
+    if snap == 0 || snap == -1isize {
+        return out;
+    }
+    let mut me: ModuleEntry32W = unsafe { std::mem::zeroed() };
+    me.dw_size = std::mem::size_of::<ModuleEntry32W>() as u32;
+    let mut ok = unsafe { Module32FirstW(snap, &mut me) };
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while ok != 0 {
+        let path = String::from_utf16_lossy(&me.sz_exe_path).trim_end_matches('\u{0}').to_string();
+        let low = path.to_lowercase();
+        if !path.is_empty() && (low.ends_with(".dll") || low.ends_with(".exe") || low.ends_with(".cpl") || low.ends_with(".ocx")) {
+            if seen.insert(path.clone()) {
+                out.push(path);
+            }
+        }
+        me.dw_size = std::mem::size_of::<ModuleEntry32W>() as u32;
+        ok = unsafe { Module32NextW(snap, &mut me) };
+    }
+    unsafe { CloseHandle(snap) };
+    out
+}
+
 #[cfg(not(windows))]
-pub fn collect_processes_structured() -> Vec<ProcFinding> { Vec::new() }
+pub fn process_modules(_pid: u32) -> Vec<String> { Vec::new() }
+
+#[cfg(not(windows))]
+pub fn collect_processes_structured(_modules: bool) -> Vec<ProcFinding> { Vec::new() }
 
 // ---------------------------------------------------------------------------
 // Контур 6 rc6: sc-counts — счётчики баз/правил + coverage_view + group_view + baseline_diff
@@ -2073,7 +2138,7 @@ pub fn sc_coverage_view(
         files_scanned,
         if paths_only { "; только указанные пути — не весь профиль" } else { "" }
     );
-    let (mem_status, mem_detail) = ("не смотрели", "память процессов не проверялась в crate full-run rc6 (scan_memory/чтение регионов не переехало; bin --memory-yara-pid A4b rc0 отдельно)".to_string());
+    let (mem_status, mem_detail) = ("частично", "rc9: под --memory-yara per-pid memory_region_yara (VM_READ регионы, hits→причина 40 rc9; не bytecode rules.yarc текст-источник rc5), modules снапшот процесса в processes[].modules rc9; АВТОМАТИЧЕСКИЙ python scan_memory/--memory-yara проход НЕ переехал (только per-pid источник под флагом, как rc5); без флага не смотрели (non-admin VM_READ deny честно помечено)".to_string());
     let (ar_status, ar_detail) = ("полностью", format!("записей автозагрузки {}", autoruns));
     let (arch_status, arch_detail) = ("частично", "распаковка не переехала в crate (fx-этап #3: контейнеры не раскрываются, байты контейнера сканируются как файл, лимиты common.ARCHIVE_LIMITS; архив-флага в crate FileFinding нет rc6)".to_string());
     let fim_total = fim.len();
@@ -2362,7 +2427,7 @@ pub fn baseline_diff_report(prev_path: &Path, current_autoruns: &[String], curre
     }), notes)
 }
 
-pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, probe_signatures: bool, yara_rule_text: Option<String>, baseline_prev: Option<String>, baseline_out: Option<String>) -> ScanReport {
+pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, memory_yara: bool, probe_signatures: bool, yara_rule_text: Option<String>, baseline_prev: Option<String>, baseline_out: Option<String>) -> ScanReport {
     // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc)
     // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature, фаза подписи реальность; VT/OpenTIP внешние python run() граница)
     // + контур 5 rc5: yara_rule_text Some → per-pid yara-x строки report.processes[3] yara_csv (memory_region_yara A4b rc0, правило ТЕКСТ-источник --yara-rule/sibling/env STONEWALL_YARA_RULE_PATH;
@@ -2409,7 +2474,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         // Контур 5 rc5: per-pid yara-x только когда yara_rule_text Some непустой (правило ТЕКСТ-источник sibling/--yara-rule/env
         // STONEWALL_YARA_RULE_PATH, НЕ bytecode rules.yarc честно); text None → yara пусто default/desktop full shape rc5 байт-стабилен;
         // host eicar не в памяти → hits 0 честно rc5; regions 0 non-admin VM_READ deny честно rc5 помечено A4b rc0.
-        let mut structured = collect_processes_structured();
+        let mut structured = collect_processes_structured(memory_yara);
         let yara_active = matches!(yara_rule_text, Some(ref t) if !t.is_empty());
         if yara_active {
             let t = yara_rule_text.as_deref().unwrap_or("");
@@ -2417,7 +2482,17 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
                 let (regions, bytes, hits) = memory_region_yara(p.pid, t);
                 p.yara_regions = regions as u64;
                 p.yara_bytes = bytes;
-                p.yara = hits;
+                p.yara = hits.clone();
+                // Контур 9 rc9: причина памяти 40 когда yara-hits под --memory-yara (python scan_memory/scan_process_memory add(40 "YARA-правило в RX/RWX памяти региона") при флаге --memory-yara default-off текст-источник правилом, НЕ bytecode rules.yarc честно rc5/rc9).
+                if memory_yara && !hits.is_empty() {
+                    p.add_reason(40, &format!("YARA-правило в RX/RWX памяти региона (снимок, {} регионов, {} байт)", regions, bytes));
+                }
+            }
+            // Контур 9 rc9: modules-снапшот под --memory-yara (perf; python collect_modules всегда в self.files, per-row поле модуля crate-аддитивно rc9).
+            for p in &mut structured {
+                if p.modules.is_empty() {
+                    p.modules = process_modules(p.pid);
+                }
             }
         }
         report.processes = structured.iter().filter(|p| p.score >= 20).cloned().collect();
