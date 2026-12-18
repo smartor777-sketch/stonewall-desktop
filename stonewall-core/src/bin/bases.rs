@@ -15,6 +15,10 @@ fn main() {
     let mut yara_of: Option<String> = None;
     let mut yara_custom_dir: Option<String> = None;
     let mut imphash_dump: Option<String> = None;
+    let mut paths: Vec<String> = Vec::new();
+    let mut fast = false;
+    let mut paths_only = false;
+    let mut increment = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -26,6 +30,10 @@ fn main() {
             "--yara-custom-dir" => { yara_custom_dir = args.next(); }
             "--imphash-of" => imphash_of = args.next(),
             "--imphash-dump" => imphash_dump = args.next(),
+            "--paths" => { paths = args.next().map(|s| s.split(',').map(|x| x.to_string()).collect()).unwrap_or_default(); }
+            "--fast" => fast = true,
+            "--paths-only" => paths_only = true,
+            "--incremental" => increment = true,
             _ => {}
         }
     }
@@ -67,6 +75,11 @@ fn main() {
     if let Some(sha) = contains {
         let found = hashes_contains(&dir, &sha);
         println!("{}", serde_json::to_string(&serde_json::json!({"found": found, "sha": sha.to_lowercase()})).expect("json"));
+        return;
+    }
+    if !paths.is_empty() {
+        let report = stonewall_core::scan_report(&dir, &paths, fast, paths_only, increment);
+        println!("{}", serde_json::to_string(&report).expect("scan report json"));
         return;
     }
     if json_mode {

@@ -460,7 +460,43 @@ pub fn scan_is_own(key: &str, own_prefix: &str) -> bool { key.starts_with(own_pr
 
 pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool) -> ScanReport {
     let _ = (data_dir, paths, fast, paths_only, increment);
-    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files: vec![], stats: HashMap::new() }
+    // Тейл scan_files: per-file YARA-x (sibling eicar.yar путь #5), imphash (pefile-value parity #2.5),
+    // name_reasons (двойное расширение). Возвращает files[] так же структурно, как python scan_one/apply_yara
+    // (name/imphash/sha256/size/is_pe/yara/score/reasons), чтобы scan_parity --diff keep-keys rc0 был критерием
+    // «тейл реально переехал на crate, не пустой артефакт» (default engine путь не трогаем — флаг-гейт ниже).
+    let mut files: Vec<FileFinding> = Vec::new();
+    for p in paths {
+        let pb = Path::new(p);
+        let name = pb.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        if name.is_empty() || !pb.exists() { continue; }
+        let meta = match std::fs::metadata(pb) { Ok(m) => m, Err(_) => continue };
+        if meta.is_dir() { continue; }
+        let size = meta.len();
+        let data = match std::fs::read(pb) { Ok(d) => d, Err(_) => continue };
+        let sha256 = sha256_hex(pb);
+        let is_pe = is_pe_bytes(if data.len() >= 4096 { &data[..4096] } else { &data });
+        let mut imphash = String::new();
+        if is_pe { imphash = imphash_of_file(pb); }
+        let mut yara: Vec<String> = Vec::new();
+        if let Some(parent) = pb.parent() {
+            let sibling = parent.join("eicar.yar");
+            if sibling.exists() {
+                if let Ok(text) = std::fs::read_to_string(&sibling) {
+                    yara = yara_matches(&text, &data);
+                }
+            }
+        }
+        let mut score: i64 = 0;
+        let mut reasons: Vec<(i64, String)> = Vec::new();
+        for (pts, r) in name_reasons(&name, "", false, is_pe) { score += pts; reasons.push((pts, r)); }
+        if !yara.is_empty() { score += 70; reasons.push((70, format!("Совпадение с правилом YARA «{}»", yara.join(", ")))); }
+        files.push(FileFinding {
+            path: p.to_string(), score, level: level(score).to_string(), reasons, contexts: vec![],
+            sha256, size, signature: String::new(), signer: String::new(), yara: yara.clone(),
+            virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
+        });
+    }
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new() }
 }
 
 
