@@ -2438,7 +2438,42 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
     //   ТОЛЬКО под if full → default/paths/fast/paths_only путь (full=false) остаётся байт-стабилен (harness gold не задет rc6).
     let t0 = std::time::Instant::now();
     let started_iso = local_iso_now();
-    let mut report = scan_report(data_dir, paths, fast, paths_only, increment, probe_signatures);
+    // Контур 10 rc10: python `collect_processes` `self.file(pi.exe)` регистрирует exe процессов в self.files
+    // (файл-скан/проверка подписей/импхэш/name_checks + файл-группы group_view basenames процессов).
+    // Crc: exe процессов добавляются в paths scan_report до files[] (per-file B3 rc0: hashdb/imphash/yara-x per-file/name_reasons/score/reasons),
+    // file-строки exe → sc_group_view(kind='файл') basenames (python 325 file-групп c8ref vs crate rc8 175 cwd — rc8 помечено, rc10 закрывает exe-часть).
+    // Дубликаты cwd-путей дедуп by path (стабильный порядок); контекст фаундайна «Запущен как процесс name (PID pid)» 1:1 python collect_processes fi.context.
+    // НЕ collect_modules DLL пути → self.files (модули md only per-row processes_all[].modules rc9 → DLL→files rc10m честно помечено).
+    let mut structured: Vec<ProcFinding> = Vec::new();
+    if full {
+        structured = collect_processes_structured(memory_yara);
+    }
+    let mut full_paths: Vec<String> = paths.to_vec();
+    if full {
+        let own = std::process::id();
+        for p in &structured {
+            if p.pid != 0 && p.pid != 4 && p.pid != own && !SKIP_PROC_NAMES.contains(&p.name.to_lowercase().as_str()) && !p.exe.is_empty() && std::path::Path::new(&p.exe).is_file() {
+                full_paths.push(p.exe.clone());
+            }
+        }
+    }
+    let mut report = scan_report(data_dir, &full_paths, fast, paths_only, increment, probe_signatures);
+    // rc10 exe→files контесты 1:1 python self.file(pi.exe) contexts; дедуп by path.
+    let mut proc_ctx: std::collections::HashMap<String, (String, u32)> = std::collections::HashMap::new();
+    for p in &structured {
+        if !p.exe.is_empty() {
+            proc_ctx.entry(p.exe.clone()).or_insert_with(|| (p.name.clone(), p.pid));
+        }
+    }
+    for f in &mut report.files {
+        if let Some((name, pid)) = proc_ctx.get(&f.path) {
+            let c = format!("Запущен как процесс {} (PID {})", name, pid);
+            if !f.contexts.iter().any(|x| x == &c) {
+                f.contexts.push(c);
+            }
+        }
+    }
+    report.files.dedup_by_key(|f| f.path.clone());
     report.mode = if full { "full".to_string() } else { report.mode };
     // Контур 3 rc3: full path реальные started_at/data_dir (python sc.started/Папка данных) — presence-driven html секции rc3;
     // duration_s crate путь не измеряет — честно None (секцию опускает, помечено: появится когда sc переедет с elapsed).
@@ -2474,7 +2509,7 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
         // Контур 5 rc5: per-pid yara-x только когда yara_rule_text Some непустой (правило ТЕКСТ-источник sibling/--yara-rule/env
         // STONEWALL_YARA_RULE_PATH, НЕ bytecode rules.yarc честно); text None → yara пусто default/desktop full shape rc5 байт-стабилен;
         // host eicar не в памяти → hits 0 честно rc5; regions 0 non-admin VM_READ deny честно rc5 помечено A4b rc0.
-        let mut structured = collect_processes_structured(memory_yara);
+        let mut structured = if structured.is_empty() { collect_processes_structured(memory_yara) } else { structured };
         let yara_active = matches!(yara_rule_text, Some(ref t) if !t.is_empty());
         if yara_active {
             let t = yara_rule_text.as_deref().unwrap_or("");
