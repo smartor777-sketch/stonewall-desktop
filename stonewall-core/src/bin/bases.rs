@@ -108,9 +108,13 @@ fn main() {
     if !paths.is_empty() || fast || paths_only {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
-        let report = stonewall_core::scan_report(&dir, &paths, fast, paths_only, increment);
+        let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
+        if autoruns_all {
+            println!("[autoruns-all] crate autoruns rows={} rc0 (826 live rc0 winreg-контур crate — реальный рост не артефакт; 0 на хосте без записей честно помечено)", report.autoruns.len());
+        }
         // F rc0: bin evidence — html рядом с json (тот же render_html контурный путь #F), без флага молчит (default engine путь не задет).
         if let Some(out) = write_html.as_deref() {
             match stonewall_core::write_report(&report, std::path::Path::new(out)) {

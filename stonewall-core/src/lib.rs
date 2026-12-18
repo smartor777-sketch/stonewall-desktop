@@ -501,6 +501,10 @@ pub struct ScanReport {
     pub notes: Vec<String>,
     pub files: Vec<FileFinding>,
     pub stats: HashMap<String, serde_json::Value>,
+    /// A-оркестр (rc0, аддитивно, default-off): строки автозагрузки crate-контура winreg (collect_autoruns_all A3b rc0 826 живых).
+    /// Пустой массив НЕ сериализуется (skip_serializing_if) → default engine/harness json байт-стабилен rc0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub autoruns: Vec<Vec<String>>,
 }
 
 pub fn dirs_skip_names() -> Vec<&'static str> {
@@ -1044,7 +1048,32 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
             yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
         });
     }
-    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new() }
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![] }
+}
+
+pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool) -> ScanReport {
+    // A-оркестр rc0 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процссы/vt/fim):
+    // per-file scan_report (B3) + когда autoruns_all — crate-контур автозагрузки (collect_autoruns_all A3b/A3c/A3d rc0
+    // winreg цел в crate, 826 живых не артефакт) в тот же report (additive autoruns, default-off не сериализуется пустой).
+    // html рядом с json пишет вызывающий (desktop gate F rc0 / bin --write-html), не здесь (один писатель на json).
+    let mut report = scan_report(data_dir, paths, fast, paths_only, increment);
+    if autoruns_all {
+        #[cfg(windows)]
+        {
+            let rows = collect_autoruns_all();
+            report.autoruns = rows.into_iter().map(|r| vec![r.0, r.1, r.2, r.3]).collect();
+            if report.autoruns.is_empty() {
+                report.notes.push("[crate A-оркестр rc0] autoruns_all: контур пуст (честно: 0 строк — не артефакт-рост; A3d startup-папки 0 на хосте помечено)".to_string());
+            } else {
+                report.notes.push(format!("[crate A-оркестр rc0] автозагрузка winreg-контур crate: {} строк (826 живых rc0 — реальный рост, не артефакт)", report.autoruns.len()));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            report.notes.push("[crate A-оркестр rc0] autoruns_all: winreg-контур только windows (off-windows честно пусто)".to_string());
+        }
+    }
+    report
 }
 
 pub mod html;

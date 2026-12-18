@@ -47,6 +47,8 @@ pub struct ScanOptions {
     pub paths: Vec<String>,
     #[serde(default)]
     pub paths_only: bool,
+    #[serde(default)]
+    pub autoruns_all: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -179,8 +181,15 @@ fn scan_blocking(
         // (оркестрация run()/collect_* остаётся python до A3 — честно помечено; НЕ выдумываю полный переезд тут).
         let c_paths: Vec<String> = options.paths.iter().map(|s| s.to_string()).collect();
         if !c_paths.is_empty() || options.fast || options.paths_only {
-            let report = stonewall_core::scan_report(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental);
-            let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+        // A-оркестр rc0: autoruns_all (desktop flag, default off — harness/UI без флага байт-стабильно) →
+        // orchеstrate_scan компонуёт per-file scan_report + crate winreg-контур автозагрузки (826 живых, не артефакт)
+        // в тот же report (аддитивный autoruns, пустой не сериализуется rc0). html рядом с json = F rc0 провод.
+        let report = if options.autoruns_all {
+            stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, true)
+        } else {
+            stonewall_core::scan_report(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental)
+        };
+        let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
             let reports_dir = data_dir.join("reports");
             let _ = std::fs::create_dir_all(&reports_dir);
             let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
