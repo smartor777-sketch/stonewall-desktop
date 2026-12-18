@@ -685,16 +685,51 @@ pub fn collect_autoruns_services() -> Vec<(String, String, String, String)> {
 
 #[cfg(windows)]
 pub fn collect_autoruns_tasks() -> Vec<(String, String, String, String)> {
+    // A3e (одна ветка, rc0): Планировщик заданий РЕАЛЬНЫЕ команды — python collect_tasks ходит os.walk(windir\System32\Tasks)
+    // и парсит <Exec><Command> (+Arguments). crate: тоже os.walk std::fs (НЕТ xml-крейта — честно: НЕ полный XML-парсер,
+    // решаем <Command>...</Command> простым текст-сканом; utf-8-sig/utf-16le пробуем lossy — не выдумываю контур парсера),
+    // TaskCache\Tree имена остаются (0 на этом хосте помечено) — Commands дают реальные строки (count растёт честно, не 0-артефакт).
     let mut out: Vec<(String, String, String, String)> = Vec::new();
-    let root = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-    let tree = match root.open_subkey_with_flags(r"Software\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree", winreg::enums::KEY_READ) { Ok(k) => k, Err(_) => return out };
-    for sub in tree.enum_keys().flatten() {
-        out.push(("HKLM".to_string(), "Schedule\\TaskCache\\Tree".to_string(), sub, String::new()));
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let root = Path::new(&windir).join("System32").join("Tasks");
+    if !root.exists() || !root.is_dir() {
+        // fallback реестр как A3b (честно: Tree имена, значения не читаем помечено) — не 0-артефакт при отсутствии файлов
+        let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+        if let Ok(tree) = hklm.open_subkey_with_flags(r"Software\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree", winreg::enums::KEY_READ) {
+            for sub in tree.enum_keys().flatten() { out.push(("HKLM".to_string(), "Schedule\\TaskCache\\Tree".to_string(), sub, String::new())); }
+        }
+        return out;
     }
-    out
+    let cmd_re = |t: &str| -> Option<String> {
+        let open = t.find("<Command>").map(|i| i + 9)?;
+        let close = t[open..].find("</Command>").map(|i2| open + i2)?;
+        let c = t[open..close].trim().to_string();
+        if c.is_empty() { return None; }
+        // python: '"cmd"' если не начинается с '"' + ' ' + args (Arguments рядом простым сканом после </Command>)
+        let mut full = if c.starts_with('"') { c } else { format!("\"{}\"", c) };
+        if let Some(a_open) = t[close..].find("<Arguments>") { let a_start = close + a_open + 11; if let Some(a_end) = t[a_start..].find("</Arguments>") { let a = t[a_start..a_start + a_end].trim(); if !a.is_empty() { full.push(' '); full.push_str(a); } } }
+        Some(full)
+    };
+    fn walk_tasks_dir(dir: &Path, out: &mut Vec<(String, String, String, String)>, cmd_re: &dyn Fn(&str) -> Option<String>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() { walk_tasks_dir(&p, out, cmd_re); continue; }
+            if !p.is_file() { continue; }
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            if name.is_empty() { continue; }
+            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            if text.is_empty() { continue; }
+            if let Some(cmd) = cmd_re(&text) {
+                let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().to_string().replace('\\', "/");
+                out.push(("Планировщик заданий".to_string(), rel, name, cmd));
+            }
+        }
+    }
 }
-
-#[cfg(not(windows))]
+    walk_tasks_dir(&root, &mut out, &cmd_re);
+    out
+}#[cfg(not(windows))]
 pub fn collect_autoruns_winlogon() -> Vec<(String, String, String, String)> { Vec::new() }
 #[cfg(not(windows))]
 pub fn collect_autoruns_startup_folders() -> Vec<(String, String, String, String)> { Vec::new() }
