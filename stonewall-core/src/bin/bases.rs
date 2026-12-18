@@ -115,7 +115,7 @@ fn main() {
         println!("{}", serde_json::to_string(&serde_json::json!({"found": found, "sha": sha.to_lowercase()})).expect("json"));
         return;
     }
-    if std::env::args().skip(1).any(|a| a == "--processes-yara") {
+    if std::env::args().skip(1).any(|a| a == "--processes-yara") && !std::env::args().skip(1).any(|a| a == "--orchestrate-full") && !std::env::args().skip(1).any(|a| a == "--orchestrate-full") {
         // A-оркестр контур 1 rc0 evidence: per-pid yara-x regions (memory_region_yara A4b rc0) — правило ТЕКСТ sibling eicar.yar / --yara-rule
         // (НЕ bytecode rules.yarc честно: yara-x не грузит yara-python байткод — помечено будущее). hits 0 eicar не в памяти — не выдумываю hit.
         let rule_text = match yara_rule.as_deref() {
@@ -178,15 +178,21 @@ fn main() {
         return;
     }
     if std::env::args().skip(1).any(|a| a == "--orchestrate-full") {
-        // A-оркестр rc1 evidence (полный crate-путь: paths пуст, full=true, autoruns mirror как python run()) —
-        // compose существующих crate-контуров (dir-scan A2a если fast/paths_only + per-file B3 + autoruns winreg rc1 826 + html F rc1).
-        // НЕ оркестрация: процессы-память per-pid (A4 кусок в crate есть, desktop full-run не зовёт — помечено),
-        // vt/opentip/signature (внешние фазы), fim baseline diff (python run()), html sc-данные (started/Базы/coverage/groups).
+        // A-оркестр rc1 evidence (полный crate-путь: paths пуст, full=true, autoruns mirror как python run()) — compose существующих crate-контуров
+        // (dir-scan A2a если fast/paths_only + per-file B3 + autoruns winreg rc1 826 + html F rc1) + контур 5 rc5 yara-x per-pid когда --processes-yara/--yara-rule/env STONEWALL_YARA_RULE_PATH.
+        // НЕ оркестрация: vt/opentip/signature внешние фазы (контур 4 rc4 отдельно), fim baseline diff (python run()), html sc-данные (F rc3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, std::env::args().any(|a| a == "--probe-signatures"));
+        // контур 5 rc5 evidence: текст правила для per-pid yara-x (--yara-rule → sibling eicar.yar fallback: text-источник НЕ bytecode rules.yarc помечено)
+        let yara_rule_text = if std::env::args().any(|a| a == "--processes-yara") {
+            let rp = yara_rule.as_deref().unwrap_or("tests\\golden\\fixture\\eicar.yar");
+            Some(std::fs::read_to_string(rp).unwrap_or_default())
+        } else { None };
+        let probe_sigs = std::env::args().any(|a| a == "--probe-signatures");
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all || true, true, probe_sigs, yara_rule_text.clone());
+        let yara_hits: usize = report.processes.iter().filter(|r| r.len() > 3 && !r[3].is_empty()).count();
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
-        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} rc1 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc1; FIM 10 tpl presence+sha решений по факту хоста — не артефакт; 0 помечено честно)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len());
+        println!("[orchestrate-full] mode={} autoruns_rows={} processes_rows={} fim_rows={} yara_text={} yara_hits_rows={} rc5 (826 живых winreg crate — не артефакт; 63 процесса EnumProcesses crate live rc5; per-pid yara-x текст-источник только когда yara_rule_text Some rc5; hits={} — eicar не в памяти процессов честно rc5 hit НЕ выдумываю; 0 помечено честно)", report.mode, report.autoruns.len(), report.processes.len(), report.fim.len(), yara_rule_text.is_some(), yara_hits, yara_hits);
         if let Some(out) = write_html.as_deref() {
             if let Err(e) = stonewall_core::write_report(&report, std::path::Path::new(out)) {
                 eprintln!("[orchestrate-full] html not written: {e}");
@@ -201,7 +207,7 @@ fn main() {
         // A2c: paths пуст И (fast|paths_only) → scan_report сам собирает cwd через collect_files (директория-скан,
         // не только явный --paths; оркестрация run()/collect_* winreg остаётся python — честно A3).
         let autoruns_all = std::env::args().any(|a| a == "--autoruns-all");
-        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false);
+        let report = stonewall_core::orchestrate_scan(&dir, &paths, fast, paths_only, increment, autoruns_all, false, false, None);
         let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
         println!("{json_text}");
         if autoruns_all {

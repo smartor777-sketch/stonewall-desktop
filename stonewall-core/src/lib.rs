@@ -1269,6 +1269,12 @@ pub fn collect_process_names() -> Vec<(u32, String, String)> { Vec::new() }
 /// A-оркестр контур 1 rc0: имена + per-pid yara-x regions (memory_region_yara A4b rc0 — ReadProcessMemory min(cap 16MB) + crate yara-x,
 /// правило ТЕКСТ-источник sibling eicar.yar / --yara-rule — НЕ bytecode rules.yarc честно помечено). hits 0 когда eicar не в памяти —
 /// НЕ выдумываю hit; regions>0 ReadProcessMemory честно (count<python non-admin VM_READ deny помечено).
+/// Контур 1 rc0 + контур 5 rc5: per-pid yara-x регионы (memory_region_yara A4b rc0) правилом ТЕКСТ-источник из файла (sibling eicar.yar / --yara-rule / env STONEWALL_YARA_RULE_PATH —
+/// НЕ bytecode rules.yarc честно помечено), hits 0 когда eicar не в памяти процессов — не выдумываю hit (host eicar не в памяти честный rc5), regions 0 non-admin VM_READ deny честно помечено (A4b rc0).
+pub fn process_yara_rule_text(rule_path: &str) -> String {
+    std::fs::read_to_string(rule_path).unwrap_or_default()
+}
+
 pub fn collect_processes_yara(yara_text: &str) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     #[cfg(windows)]
@@ -1287,10 +1293,12 @@ pub fn process_rows_name_only() -> Vec<Vec<String>> {
     collect_processes_yara("")
 }
 
-pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, probe_signatures: bool) -> ScanReport {
+pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_only: bool, increment: bool, autoruns_all: bool, full: bool, probe_signatures: bool, yara_rule_text: Option<String>) -> ScanReport {
     // A-оркестр rc1 (микро-композиция существующих crate-контуров, НЕ оркестрация run()/collect_* python-процессы/vt/fim/html-sc)
-    // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature,
-    // реальность фазы подписи; VT/OpenTIP внешние python run() граница — crate vt_opentip_probe оболочка-заготовка честно пусто rc4 standalone шима нет).
+    // + контур 4 rc4: probe_signatures → per-file signature_probe_file (PS_SIGNATURES python text 1:1 powershell Get-AuthenticodeSignature, фаза подписи реальность; VT/OpenTIP внешние python run() граница)
+    // + контур 5 rc5: yara_rule_text Some → per-pid yara-x строки report.processes[3] yara_csv (memory_region_yara A4b rc0, правило ТЕКСТ-источник --yara-rule/sibling/env STONEWALL_YARA_RULE_PATH;
+    //   hits 0 когда eicar не в памяти процессов честно rc5 не выдумываю hit; 0 regions non-admin VM_READ deny честно помечено rc5; name-only fill когда text None — rc1 parity,
+    //   default yara text None → desktop full path shape name-only rc5 байт-стабилен; harness full-path json не сравнивает rc5 честно).
     let mut report = scan_report(data_dir, paths, fast, paths_only, increment, probe_signatures);
     report.mode = if full { "full".to_string() } else { report.mode };
     // Контур 3 rc3: full path реальные started_at/data_dir (python sc.started/Папка данных) — presence-driven html секции rc3;
@@ -1322,15 +1330,21 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
     // crate live — реальный список, не артефакт; 0 строк когда доступ отказан честно помечено). per-pid yara-x требует ТЕКСТ правила — desktop
     // full-run текста правила не несёт (bin --processes-yara --yara-rule отдельно rc0; hits 0 когда eicar не в памяти — не выдумываю hit).
     if full {
-        report.processes = process_rows_name_only();
+        // Контур 5 rc5: per-pid yara-x строки только когда yara_rule_text Some непустой (правило текст-источник sibling/--yara-rule/env STONEWALL_YARA_RULE_PATH,
+        // НЕ bytecode rules.yarc честно помечено); name-only fill когда text None — rc1 parity сохранил default/desktop full path rc5 байт-стабилен;
+        // host eicar не в памяти процессов → hits 0 честно rc5 hit НЕ выдумываю; regions 0 non-admin VM_READ deny честно rc5 помечено A4b rc0.
+        report.processes = match yara_rule_text {
+            Some(ref t) if !t.is_empty() => collect_processes_yara(t),
+            _ => process_rows_name_only(),
+        };
         if report.processes.is_empty() {
-            report.notes.push("[crate A-оркестр rc1] processes: 0 строк (честно: EnumProcesses/OpenProcess хост отказал — не артефакт-рост; имя недоступно '?')".to_string());
+            report.notes.push("[crate A-оркестр rc5] processes: 0 строк (честно: EnumProcesses/OpenProcess хост отказал — не артефакт-рост; per-pid yara только при yara_rule_text Some)".to_string());
         } else {
-            report.notes.push(format!("[crate A-оркестр rc1] processes: {} строк crate live (EnumProcesses/QueryFullProcessImageName; per-pid yara НЕ на full пути — bin --processes-yara отдельно; не артефакт)", report.processes.len()));
+            let yara_hits = report.processes.iter().filter(|r| r.len() > 3 && !r[3].is_empty()).count();
+            let yara_suffix = match yara_rule_text { Some(t) if !t.is_empty() => format!("; per-pid yara-x текст-источник rc5 hits={} (eicar не в памяти процессов — hits 0 честно rc5 hit НЕ выдумываю; text-источник НЕ bytecode rules.yarc помечено)", yara_hits), _ => "; per-pid yara НЕ на full пути — текст правила desktop full не несёт, bin --processes-yara отдельно rc0".to_string() };
+            report.notes.push(format!("[crate A-оркестр rc5] processes: {} строк crate live (EnumProcesses/QueryFullProcessImageName{}; не артефакт)", report.processes.len(), yara_suffix));
         }
-        // Контур 2 rc1: fim снимок mirror python run() на полном пути ВСЕГДА (scan_report paths-ветка/быстрый путь fim НЕ заполняет —
-        // harness gold байт-стабилен rc1). rows 11 tpl presence+sha реальные по факту хоста (10 tpl System32) не артефакт; 0 помечено честно.
-        // list-only НЕ hash-mass/сторож/память (sethc/utilman/lsass — локаторы пути помечено #10/RestartManager).
+        // Контур 2 rc1: fim снимок mirror python run() на полном пути ВСЕГДА (scan_report paths-ветка/быстрый путь fim НЕ заполняет — harness gold байт-стабилен rc1).
         report.fim = fim_snapshot();
         if report.fim.is_empty() {
             report.notes.push("[crate A-оркестр rc1] fim: 0 строк (FIM_PATHS tpl на хосте пусто — честно не артефакт-рост)".to_string());

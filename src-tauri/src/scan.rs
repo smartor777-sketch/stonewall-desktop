@@ -63,6 +63,10 @@ pub struct ScanOptions {
     pub vt_enabled: bool,
     #[serde(default)]
     pub opentip_enabled: bool,
+    /// Контур 5 rc5: путь к ТЕКСТ-правилу yara-x per-pid (sibling eicar.yar / UI флаг / env STONEWALL_YARA_RULE_PATH; default None rc5 desktop full path name-only байт-стабилен;
+    /// desktop full-run зовёт collect_processes_yara когда значение передано — per-pid yara строки rc5 hits 0 eicar не в памяти честно rc5).
+    #[serde(default)]
+    pub yara_rule_path: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -200,7 +204,11 @@ fn scan_blocking(
         // Без full/fast/paths/flags → python fallback ЖИВ (run() python остаётся честной оркестрацией до большого слайса).
         if !c_paths.is_empty() || options.fast || options.paths_only || options.full {
             let autoruns_all = options.autoruns_all || options.full;
-            let report = stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, autoruns_all, options.full, options.probe_signatures);
+            let probe_sigs = options.probe_signatures;
+            // Контур 5 rc5 desktop full-run: yara text-источник (UI yara_rule_path или env STONEWALL_YARA_RULE_PATH) → per-pid yara-x rows json/html rc5;
+            // None → name-only fill rc1 parity preserved desktop full path rc5 байт-стабилен.
+            let yara_owned: Option<String> = options.yara_rule_path.clone().or_else(|| std::env::var("STONEWALL_YARA_RULE_PATH").ok().filter(|s| !s.is_empty()));
+            let report = stonewall_core::orchestrate_scan(&data_dir, &c_paths, options.fast, options.paths_only, options.incremental, autoruns_all, options.full, probe_sigs, yara_owned);
             let json_text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
             let reports_dir = data_dir.join("reports");
             let _ = std::fs::create_dir_all(&reports_dir);
