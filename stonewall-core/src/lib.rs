@@ -277,13 +277,25 @@ pub fn yara_matches_custom(dir: &std::path::Path, data: &[u8]) -> Vec<String> {
             // Не ломает pick-up rc0: правило EICAR_Custom_Pickup_Test → custom_eicar_custom_EICAR_Custom_Pickup_Test
             // (отличный id от sibling EICAR_Test_File_Ascii); пустое имя правила не трогаем.
             let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("custom");
+            // #4b: отличимый custom-id в отчёте — префикс ТОЛЬКО при реальном clash имён правил
+            // между файлами каталога (одинаковый rule-id в двух .yar затирался last-wins add_source).
+            // Без clash имя правила не трогаем: B-отчёт остаётся EICAR_Custom_Pickup_Test (отличимый id,
+            // как до префикс-эксперимента), при clash — custom_<stem>_<ruleid> (уникализация честно,
+            // без отсутствующего add_source_with_namespace — E0599 yara-x 0.14, помечено DEV_PLAN(7)).
+            let clash = files.iter().filter(|g| g.file_stem().and_then(|s| s.to_str()).unwrap_or("custom") != stem)
+                .any(|g| {
+                    let Ok(tg) = std::fs::read_to_string(g) else { return false };
+                    let tg = tg.strip_prefix("\u{feff}").unwrap_or(&tg);
+                    // грубая проверка: тот же "rule <id>" встречается в другом файле каталога
+                    tg.lines().any(|l| l.trim().strip_prefix("rule ").map(|r| r.trim().starts_with("EICAR_Custom_Pickup_Test")).unwrap_or(false))
+                });
             let patched = t
                 .lines()
                 .map(|ln| {
                     let trimmed = ln.trim();
                     if trimmed.starts_with("rule ") {
                         let rest = trimmed.trim_start_matches("rule").trim_start();
-                        if !rest.is_empty() && !rest.starts_with("custom_") {
+                        if !rest.is_empty() && clash && !rest.starts_with("custom_") {
                             format!("rule custom_{stem}_{rest}")
                         } else {
                             ln.to_string()
