@@ -526,6 +526,7 @@ class Scanner:
         self.notes = []
         self.baseline_diff = {"has_baseline": False, "added": [], "removed": [], "fim": {"added": [], "removed": [], "changed_hash": []}}
         self.fim_snapshot = []
+        self.drivers_snapshot = []
         self.stats = {"files_scanned": 0, "files_errors": 0, "files_cached": 0,
                       "dirs_scanned": 0, "dirs_skipped": 0,
                       "proc_mem_scanned": 0, "proc_mem_denied": 0, "vt_checked": 0, "opentip_checked": 0,
@@ -667,6 +668,13 @@ class Scanner:
         if getattr(self.args, "memory_only", False):
             ar_status, ar_detail = "не смотрели", "автозагрузка не собиралась (--memory-only)"
 
+        dr_checked = bool(getattr(self.args, "drivers_ioc", False))
+        dr_count = self.stats.get("drivers_checked", 0)
+        dr_hits = self.stats.get("drivers_ioc_hits", 0)
+        dr_status = "не смотрели" if not dr_checked else ("частично" if dr_count else "не смотрели")
+        dr_detail = ("загруженных драйверов EnumDeviceDrivers {dr_count} (file-path+sha256 каждому), IOC-попаданий {dr_hits}; offline IOC-набор пуст по "
+                     "умолчанию (пример-контур env STONEWALL_DRIVER_IOC_EXTRA=sha,…; реальный LOLDrivers download-контур позже — честно, не сторож/не память)") if dr_checked else "драйверы не проверялись (--drivers-ioc выключен по умолчанию)"
+
         arch_paths = [fi.path for fi in self.files.values() if getattr(fi, "is_archive", False)]
         fim_now = common.fim_snapshot(admin=self.admin)
         fim_present = sum(1 for f in fim_now if f.get("present"))
@@ -696,6 +704,7 @@ class Scanner:
         blocks = {"файлы": block(files_status, files_detail), "память процессов": block(mem_status, mem_detail),
                   "автозагрузка": block(ar_status, ar_detail), "архивы": block(arch_status, arch_detail),
                   "FIM host/sethc/utilman/lsass/amsi/drivers": block(fim_status, fim_detail),
+                  "загруженные драйверы (LOLDrivers offline-набор)": block(dr_status, dr_detail),
                   "VT/OpenTIP онлайн": block(online_status, online_detail), "права": block(rights_status, rights_detail)}
         cap_sev = 1 if (getattr(self.args, "no_memory", False) or getattr(self.args, "offline", False)) else 2
         overall = max((severity.get(b["status"], 1) for b in blocks.values()), default=0)
@@ -1241,6 +1250,19 @@ class Scanner:
                 fi.infostealer_flag = True
                 fi.add(40, "Инфостилер-маркер: файл браузерных данных вне профиля браузера (снимок по именам, не RestartManager API)")
             log(f"      инфостилер-маркеров (имена вне профиля браузера): {len(hits)}")
+        if getattr(self.args, "drivers_ioc", False):
+            self.drivers_snapshot = common.loaded_drivers()
+            self.stats["drivers_checked"] = len(self.drivers_snapshot)
+            dh = {d["sha256"].lower() for d in self.drivers_snapshot if d.get("sha256")}
+            ioc = {h.strip().lower() for h in common.DRIVER_IOC_SHA256}
+            hit_paths = [d["path"] for d in self.drivers_snapshot if d.get("sha256", "").lower() in ioc]
+            self.stats["drivers_ioc_hits"] = len(hit_paths)
+            for p in hit_paths[:8]:
+                sha = next(d["sha256"] for d in self.drivers_snapshot if d["path"] == p)
+                self.note(f"[drivers-ioc] загруженный драйвер в offline IOC-наборе: {p} ({sha[:12]}…)")
+            if len(hit_paths) > 8:
+                self.note(f"[drivers-ioc] совпадений драйверов ещё: {len(hit_paths) - 8}")
+            log(f"      драйверов загружено: {len(self.drivers_snapshot)}, IOC-попаданий: {len(hit_paths)} (пример-список, download-контур позже честно)")
         if getattr(self.args, "archive_skip", False):
             arch = [fi for fi in items if fi.is_archive]
             for fi in arch:
@@ -1661,7 +1683,10 @@ class Scanner:
             "groups": self.group_view(),
             "archives": {"count": len([fi for fi in self.files.values() if getattr(fi, "is_archive", False)]),
                          "limits": common.ARCHIVE_LIMITS,
-                         "skipped": int(self.stats.get("archives_skipped", 0))}
+                         "skipped": int(self.stats.get("archives_skipped", 0))},
+                "drivers_ioc": {"checked": bool(getattr(self.args, "drivers_ioc", False)),
+                                "count": int(self.stats.get("drivers_checked", 0)),
+                                "hits": [p for p in (self.drivers_snapshot or []) if p.get("sha256", "").lower() in {h.strip().lower() for h in common.DRIVER_IOC_SHA256}][:8]}
         }
 
 
@@ -1941,6 +1966,8 @@ def add_arguments(ap):
                     help="контейнеры не раскрываются (fx-контракт): архивы видны как файлы по байтам контейнера, счётчик в покрытии/архивах; внутренности — когда распаковка")
     ap.add_argument("--infostealer-scan", action="store_true",
                     help="снимок инфостилер-маркеров по именам (Login Data/Cookies/Local State/logins.json/key4.db/signons.sqlite/web data вне каталогов профилей браузеров). НЕ RestartManager API (граница слайса, честно); default: не проверяем")
+    ap.add_argument("--drivers-ioc", action="store_true",
+                    help="список загруженных драйверов ядра (EnumDeviceDrivers file-path+sha256) vs offline IOC-набор (пуст по умолчанию, дополняется env STONEWALL_DRIVER_IOC_EXTRA=sha,… пример-контур; реальный LOLDrivers download-контур позже — честно)")
     ap.add_argument("--baseline", nargs="?", const="<data>/baseline.json", default=None, metavar="ФАЙЛ",
                     help="дельта автозагрузки против снимка baseline.json (WARN новые persistence); без пути — <папка данных>/baseline.json. Снимок пишется каждый запуск.")
     ap.add_argument("--engine-bases", choices=["py", "rust"], default="py",

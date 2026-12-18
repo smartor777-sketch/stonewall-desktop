@@ -100,6 +100,38 @@ INFOSTEALER_FILE_MARKERS = ("login data", "local state", "logins.json", "cookies
 INFOSTEALER_BROWSER_PROFILE_PATHS = ("user data\\chrome", "user data\\msedge", "opera software\\opera stable",
                                      "bravesoftware\\brave-browser", "yandex\\yandexbrowser\\user data",
                                      "mozilla\\firefox\\profiles")
+DRIVER_IOC_SHA256 = [h for h in os.environ.get("STONEWALL_DRIVER_IOC_EXTRA", "").split(",") if h.strip().lower()]
+
+
+def loaded_drivers():
+    """Загруженные драйверы ядра: пути файлов (EnumDeviceDrivers/psapi), sha256 файла; не память/не RM.
+
+    ctypes-обёртка; при недоступности API/прав → [] (покрытие честно). Nicht каталог — только загруженные сейчас.
+    """
+    out = []
+    if not IS_WIN:
+        return out
+    try:
+        import ctypes
+
+        psapi = ctypes.windll.psapi
+        buf = (ctypes.c_void_p * 4096)()
+        needed = ctypes.c_ulong(0)
+        if not psapi.EnumDeviceDrivers(ctypes.byref(buf), ctypes.sizeof(buf), ctypes.byref(needed)):
+            return out
+        n = min(needed.value // ctypes.sizeof(ctypes.c_void_p), 4095)
+        for i in range(n):
+            addr = buf[i]
+            if not addr:
+                continue
+            name = ctypes.create_unicode_buffer(2048)
+            k = psapi.GetDeviceDriverFileNameW(addr, name, 2048)
+            p = name.value if k else ""
+            if p:
+                out.append({"path": p, "sha256": sha256_file(p), "present": os.path.isfile(p)})
+    except Exception:
+        pass
+    return out
 
 
 def is_infostealer_marker_file(path):
