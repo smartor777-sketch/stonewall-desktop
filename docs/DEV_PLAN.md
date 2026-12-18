@@ -377,6 +377,24 @@ stonewall-desktop/    # вызывает stonewall-core напрямую, без
 - [ ] #5 YARA-X (`yara-x` крейт вместо `yara-python`) — следующий слайс.
 - [ ] #6.1 desktop живой smoke engine=rust UI клик (dispatch+select готовы; exe smoke 20s rc0 headless Gate сегодня).
 
+
+### 7.2 заимствования из smoky (digital-bombyx, просмотр 18.12; по приоритету)
+- [ ] (i) exit-code 0/1/2 наружу: python `cli.py scan`/`--self-check` rc + desktop `ReportResult.rc` (01/02/03) frontend scanComplete — дёшево, контракт для скриптов.
+- [ ] (ii) скор группы = max по экземплярам, не сумма (30 вкладок Chrome не тревога) — файл-scan сейчас per-file уникальные; применить на process-triage when wired. микро-пометка.
+- [ ] (iii) подписан → INFO, если нет strong-индикаторов (`-enc`/download-and-run/`certutil -urlcache`/base64-IEX): strong остаются WARN+ даже Microsoft signature — после слайса #4 подписи (поля уже есть, правило понижения нет).
+- [ ] baseline-diff снимок: autoruns/services/tasks/ports/exclusions/admins `baseline.json` per run → следующий запуск показывает добавленное/удалённое (WARN новые persistence); у нас verdict_cache для инкремента, «что появилось за неделю» нет.
+- [ ] coverage-матрица отчёта: проверено полностью/частично/не смотрели (права администратора, Security log) — «не нашли ≠ не смотрели», тон как у harness rc-карты.
+- [ ] .lnk-парсинг автозапуска (target/args/window mode) + Mark-of-the-Web у ярлыков и путей детекта (T1036.002 RLO уже есть, lnk-формы нет, слайс #8 autorun расширить именно .lnk).
+- [ ] custom `.yar` каталог `db/rules_custom/*.yar` pick-up без правки кода (сейчас только compiled `rules.yarc`; `--yara-of` + eicar.yar уже wired в crate).
+- [ ] rules.yarc на диске XOR-кодируется (Decode в памяти), Defender не флагает базу правил (база у нас plain скомпилированный байткод)^; update_db staged-compile + smoke-on-system32 + откат запрещён (у нас прямая запись).
+- [ ] rchives in-memory лимиты глубины/числа/размера + список skipped вместо silent-clean (сейчас zip не раскрываем вовсе — контракт fx-этап; когда .docx/.jar).
+- [ ] память процессов: yara только приватные RX/RWX (16MB/регион, 5s, parallel) — после слайса #5 yara-x путь.
+- [ ] infostealer: не-браузер держит Login Data/Cookies/Local State/logins.json — Restart Manager snapshot (нет API сейчас).
+- [ ] LOLDrivers SHA-256 загруженных драйверов + offline IOC (ThreatFox/Feodo) — threats-секция без списков сегодня.
+- [ ] FIM hosts/sethc/utilman/lsass/amsi/drivers sha256 baseline (как 5, позже).
+- [ ] exit: 118 release self-check по опубликованным SHA256SUMS (релизный контур, нет release-hash сейчас — осознанно позже).
+- [ ] не тащим: ClamAV-процесс/GPL (второй движок при желании — свой Rust-reader .hdb/.ndb ТОЛЬКО как идея), MCP (нет AI-контура; prompt-injection `[U+XXXX]`-маскинг пометить, если отчёт пойдёт через LLM), realtime-таб, crates-сплит `smoky-*` против нашего плоского crate.
+
 ## 8. Оптимизация алгоритма проверки (исследование от 17.12.2026)
 
 Результат разбора `scanner/stonewall_scanner/scanner.py` и поиска более эффективных подходов.

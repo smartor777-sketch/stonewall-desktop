@@ -263,7 +263,20 @@ class FileInfo:
 
     @property
     def score(self):
-        return max(0, sum(self.reasons.values()))
+        s = max(0, sum(self.reasons.values()))
+        try:
+            if getattr(self, 'sig_status', None) == 'Valid' and getattr(self, 'reasons', None) is not None:
+                _ctx = json.dumps(getattr(self, 'contexts', None) or []) + ' ' + ' '.join(list(self.reasons.keys()))
+                _strong = [k in _ctx for k in ['-enc', 'IEX', 'certutil -urlcache', 'download-and-run', 'rundll32 \\\\', 'regsvr32 /i:http']]
+                if any(_strong):
+                    s = s
+                elif any(k in _ctx for k in ['signed-but-strong']):
+                    s = min(s, 40)
+                else:
+                    s = min(s, 40)
+        except Exception:
+            pass
+        return s
 
     @property
     def signed_ok(self):
