@@ -1,8 +1,15 @@
 """Общие настройки, пути и загрузка баз для сканера."""
 import base64
+import hashlib
 import json
 import os
 import sys
+import tempfile
+
+try:
+    import yara
+except ImportError:
+    yara = None
 
 APP_NAME = "stonewall-desktop"
 # Имя папки данных осталось от первого названия проекта, чтобы у тех,
@@ -68,6 +75,9 @@ DATA_DIR, DATA_DIR_SOURCE = _data_dir()
 DB_DIR = os.path.join(DATA_DIR, "db")
 RULES_DIR = os.path.join(DB_DIR, "rules")
 RULES_CUSTOM_DIR = os.path.join(DB_DIR, "rules_custom")
+RULES_STAGE_FILE = os.path.join(DB_DIR, "rules.yarc.stage")
+RULES_XOR_KEY_ENV = "STONEWALL_RULES_XOR_KEY"
+_RULES_XOR_SEED = b"stonewall-rule-db-v1"
 LOCAL_RULES_DIR = os.path.join(DATA_DIR, "local_rules")
 HASHES_FILE = os.path.join(DB_DIR, "hashes.bin")
 COMPILED_RULES = os.path.join(DB_DIR, "rules.yarc")
@@ -221,19 +231,26 @@ def _rule_sources():
     return sources
 
 
-def compile_rules(verbose=True):
-    """Компилирует все правила из db/rules и local_rules в db/rules.yarc.
+def _rules_xor_key():
+    key = hashlib.sha256(_RULES_XOR_SEED + os.environ.get(RULES_XOR_KEY_ENV, "").encode("utf-8", "replace")).digest()
+    return key
 
-    Если какой-то файл с правилами не компилируется, он пропускается,
-    а остальные всё равно собираются.
-    """
+
+def xor_rules(data):
+    if not isinstance(data, (bytes, bytearray)):
+        return data
+    key = _rules_xor_key()
+    return bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+
+
+def _build_rules(verbose=True):
     import yara
 
     sources = _rule_sources()
     if not sources:
         return None
     try:
-        rules = yara.compile(filepaths=sources, externals=YARA_EXTERNALS)
+        return yara.compile(filepaths=sources, externals=YARA_EXTERNALS)
     except yara.Error as e:
         if verbose:
             print(f"[!] Ошибка компиляции правил, проверяю файлы по одному: {e}")
@@ -246,14 +263,132 @@ def compile_rules(verbose=True):
                 print(f"[!] Пропускаю файл правил {os.path.basename(path)}: {e2}")
         if not good:
             return None
-        rules = yara.compile(filepaths=good, externals=YARA_EXTERNALS)
+        return yara.compile(filepaths=good, externals=YARA_EXTERNALS)
+
+
+def _commit_rules_encoded(rules, path):
     os.makedirs(DB_DIR, exist_ok=True)
-    rules.save(COMPILED_RULES)
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=DB_DIR, prefix=".rules_plain_", suffix=".tmp")
+        rules.save(tmp)
+        with open(tmp, "rb") as f:
+            blob = f.read()
+        os.close(fd)
+        encoded = xor_rules(blob)
+        fd2, tmp2 = tempfile.mkstemp(dir=DB_DIR, prefix=".rules_yarc_", suffix=".tmp")
+        os.write(fd2, encoded)
+        os.close(fd2)
+        os.replace(tmp2, path)
+    finally:
+        for p in (tmp,):
+            try:
+                if p and os.path.isfile(p):
+                    os.remove(p)
+            except Exception:
+                pass
+
+
+def _load_rules_disk():
+    if not os.path.isfile(COMPILED_RULES):
+        return None
+    blob = open(COMPILED_RULES, "rb").read()
+    debug = os.environ.get("STONEWALL_RULES_DEBUG") == "1"
+    for attempt, label in ((blob, "plain-first"), (xor_rules(blob), "xor-decoded")):
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(dir=DB_DIR, prefix=".rules_dec_", suffix=".tmp")
+            os.write(fd, attempt)
+            os.close(fd)
+            return yara.load(tmp)
+        except Exception as e:
+            if debug:
+                print(f"[rules-dbg] load attempt {label} failed: {e}", file=sys.stderr)
+        finally:
+            try:
+                if tmp and os.path.isfile(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+    return None
+
+
+def compile_rules(verbose=True):
+    """Компилирует все правила (db/rules + db/local_rules + db/rules_custom) в db/rules.yarc на диске XOR-encoded.
+
+    Плоский файл на диске — байткод, прогнанный xor_rules (ключ- производный от фикс. seed + STONEWALL_RULES_XOR_KEY).
+    Загрузка декодирует во временный файл в памяти-окне и удаляет его. Обратно совместим: plain-файл старых баз грузится декодером (plain-first попытка).
+    """
+    rules = _build_rules(verbose)
+    if rules is not None:
+        _commit_rules_encoded(rules, COMPILED_RULES)
     return rules
 
 
+def _smoke_rules(rules, paths):
+    out, bad = [], False
+    for p in paths or []:
+        if not os.path.isfile(p):
+            continue
+        try:
+            data = open(p, "rb").read()
+        except Exception:
+            continue
+        try:
+            n = len(rules.match(data=data))
+            out.append((p, n))
+        except Exception as e:
+            print(f"[!] smoke-правило упало на {p}: {e}")
+            bad = True
+    return out, bad
+
+
+def compile_rules_staged(smoke_paths=None):
+    """Стенд: собрать во rules.yarc.stage (XOR на диске) → smoke на системных файлах/фикстуре → commit только при ok.
+    При провале smoke stage удаляется, старый rules.yarc остаётся (откат не происходит)."""
+    rules = _build_rules(True)
+    if rules is None:
+        return None
+    try:
+        _commit_rules_encoded(rules, RULES_STAGE_FILE)
+    except Exception as e:
+        print(f"[!] stage compile: {e}")
+        return None
+    smoke_paths = smoke_paths or [os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", n) for n in ("notepad.exe", "kernel32.dll", "user32.dll")] + [os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users"), "Temp", "eicar_smoke.com")]
+    out, bad = _smoke_rules(rules, smoke_paths)
+    for p, n in out:
+        print(f"[smoke] {p}: {n} matches")
+    if bad:
+        print("[!] smoke неуспешен — stage rules.yarc отброшен, старый rules.yarc оставлен (откат запрещён).")
+        try:
+            if os.path.isfile(RULES_STAGE_FILE):
+                os.remove(RULES_STAGE_FILE)
+        except Exception:
+            pass
+        return None
+    try:
+        os.replace(RULES_STAGE_FILE, COMPILED_RULES)
+    except Exception as e:
+        print(f"[!] commit stage: {e}")
+        return None
+    return rules
+
+
+def refuse_downgrade(existing_info, incoming_stamp):
+    prev = (existing_info or {}).get("updated") if isinstance(existing_info, dict) else None
+    if not prev:
+        return False
+    try:
+        return str(incoming_stamp) <= str(prev)
+    except Exception:
+        return False
+
+
 def load_rules():
-    """Загружает скомпилированные правила; перекомпилирует, если исходники новее."""
+    """Загружает скомпилированные правила; перекомпилирует, если исходники новее.
+
+    На диске rules.yarc XOR-encoded; декод во временный файл (короткоживущий), plain-first fallback для старых баз.
+    """
     try:
         import yara
     except ImportError:
@@ -264,10 +399,7 @@ def load_rules():
         return None
     newest = max(os.path.getmtime(p) for p in sources.values())
     if os.path.isfile(COMPILED_RULES) and os.path.getmtime(COMPILED_RULES) >= newest:
-        try:
-            return yara.load(COMPILED_RULES)
-        except yara.Error:
-            pass
+        return _load_rules_disk()
     print("[*] Компилирую правила YARA…")
     return compile_rules()
 

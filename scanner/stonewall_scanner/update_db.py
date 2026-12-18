@@ -150,27 +150,34 @@ def add_arguments(ap):
 
 def run(args):
     cfg = common.load_config()
+    incoming_stamp = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
     info = common.load_db_info()
+    if common.refuse_downgrade(info, incoming_stamp):
+        print("[!] Откат запрещён: сохранённый пакет баз новее или равен входящему. Базы не изменены.")
+        return 1
     if not args.skip_hashes:
         n = update_hashes(args.auth_key or cfg.get("abusech_auth_key"))
         if n:
             info["hashes"] = n
-            info["hashes_updated"] = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
-    if not args.skip_rules:
-        if update_rules(args.rules):
-            info["rules_package"] = args.rules
-    print("[*] Компилирую правила YARA…")
+            info["hashes_updated"] = incoming_stamp
+    _eicar = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "golden", "fixture", "eicar.com")
+    if not os.path.isfile(_eicar):
+        _eicar = None
+    print("[*] Компилирую правила YARA (staged: stage → smoke на системных файлах/фикстуре → commit только при ok)…")
     try:
-        rules = common.compile_rules()
+        rules = common.compile_rules_staged(smoke_paths=[_eicar] if _eicar else None)
     except ImportError:
         print("[!] Не установлена библиотека yara-python: pip install yara-python")
+        return 1
+    except Exception as e:
+        print(f"[!] staged compile/smoke: {e}")
         return 1
     n_rules = common.count_rules(rules) if rules else 0
     print(f"[+] Правил YARA: {n_rules}")
     info["rules"] = n_rules
-    info["updated"] = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+    info["updated"] = incoming_stamp
     common.save_db_info(info)
-    print("[+] Готово. Проверить базы: stonewall selftest")
+    print("[+] Готово. Проверить базы: stonewall self-test")
     print("    Запустить проверку компьютера: stonewall scan --elevate")
     return 0
 
