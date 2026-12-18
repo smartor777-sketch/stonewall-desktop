@@ -594,6 +594,22 @@ pub struct ScanReport {
     /// Пустой НЕ сериализуется (default engine/harness json байт-стабилен rc1; full-run desktop rows реальные rc1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fim: Vec<FimFinding>,
+    /// Контур 3 rc3: started/duration/Папка данных — presence-управляемые секции html (F rc3). Пустые НЕ сериализуются
+    /// (default engine/harness json байт-стабилен rc3; full path html/desktop пишет реальные started/data_dir rc3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
+    /// Покрытие/Группы/baseline_diff — python sc.coverage_view()/group_view()/sc.baseline_diff (rc3 None пока run()/sc не переехал;
+    /// harness drop-list coverage/groups L61 json gold rc3 не задет; секции html presence-driven появятся когда sc-данные переедут).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_diff: Option<serde_json::Value>,
 }
 
 pub fn dirs_skip_names() -> Vec<&'static str> {
@@ -1137,7 +1153,7 @@ pub fn scan_report(data_dir: &Path, paths: &[String], fast: bool, paths_only: bo
             yara: yara.clone(), virustotal: String::new(), opentip: String::new(), imphash: imphash.clone(), sources: vec![],
         });
     }
-    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![], fim: vec![] }
+    ScanReport { version: "0.1.0".to_string(), mode: "quick".to_string(), admin: false, notes: vec![], files, stats: HashMap::new(), autoruns: vec![], processes: vec![], fim: vec![], started_at: None, duration_s: None, data_dir: None, coverage: None, groups: None, baseline_diff: None }
 }
 
 /// A-оркестр контур 1 rc0 (процессы-память): EnumProcesses (win32 ProcessStatus — фича уже в core Cargo.toml, без новой
@@ -1212,6 +1228,14 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
     // Базы/coverage/groups/baseline — ScanReport их не несёт (html станет полным когда sc переедет).
     let mut report = scan_report(data_dir, paths, fast, paths_only, increment);
     report.mode = if full { "full".to_string() } else { report.mode };
+    // Контур 3 rc3: full path реальные started_at/data_dir (python sc.started/Папка данных) — presence-driven html секции rc3;
+    // duration_s crate путь не измеряет — честно None (секцию опускает, помечено: появится когда sc переедет с elapsed).
+    if full {
+        if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            report.started_at = Some(format!("started epoch {}s (crate rc3)", dur.as_secs()));
+        }
+        report.data_dir = Some(data_dir.display().to_string());
+    }
     let autoruns = autoruns_all || full;
     if autoruns {
         #[cfg(windows)]
