@@ -215,10 +215,13 @@ use sha2::Digest;
 /// Слайс #5 (YARA-X): паритет с python `yara-python` на общем тексте правила (tests/golden/eicar.yar).
 /// имена сработавших правил (identifier) для байтов данных.
 pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
+    let debug = std::env::var("STONEWALL_YARA_DEBUG").is_ok();
     let mut names: Vec<String> = Vec::new();
     let mut compiler = yara_x::Compiler::new();
     if compiler.add_source(source_text).is_err() {
-        eprintln!("[yara-x] add_source rejected source_text (len={})", source_text.len());
+        if debug {
+            eprintln!("[yara-x] add_source rejected source_text (len={})", source_text.len());
+        }
         return names;
     }
     let rules = compiler.build();
@@ -226,14 +229,18 @@ pub fn yara_matches(source_text: &str, data: &[u8]) -> Vec<String> {
     let results = match scanner.scan(data) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("[yara-x] scan error: {:?}", e);
+            if debug {
+                eprintln!("[yara-x] scan error: {:?}", e);
+            }
             return names;
         }
     };
     for r in results.matching_rules() {
         names.push(r.identifier().to_string());
     }
-    eprintln!("[yara-x] source_len={} data_len={} match_count={}", source_text.len(), data.len(), names.len());
+    if debug {
+        eprintln!("[yara-x] source_len={} data_len={} match_count={}", source_text.len(), data.len(), names.len());
+    }
     names
 }
 
