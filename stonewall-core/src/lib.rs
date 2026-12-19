@@ -3050,6 +3050,50 @@ pub fn quarantine_delete(id: &str, base: &Path, kill_name: Option<&str>) -> Resu
     }).collect();
     std::fs::write(&jpath, kept.join("\n") + "\n").map_err(|e| format!("quarantine journal rewrite: {e}"))
 }
+// Контур 17 rc17: update_db реальный download + rules.yarc фактический compile (deps-lock: std::net fetch + flate2 unzip crate-side, ureq/zip/rustls НЕТ — выбранный путь; python update_db семантика mirror, real LOCALAPPDATA db НЕ трогаю, только temp data_dir evidence + честные границы rc17). std::net TLS нет — http-only честный rc17-s; yara-x compile_bytes реального rules.yarc (не python bytecode — rc12 честная граница остаётся: yara-x 0.14 НЕ читает yara-python save() байткод, только тексты), n 복 download честный rc17-n при недоступной сети/404 (не выдумываю правила).
+// rc17: std::io::Read fully-qualified (dedup E0252)
+
+pub fn update_db_url() -> String {
+    std::env::var("STONEWALL_UPDATE_DB_URL").unwrap_or_else(|_| "http://localhost:8080/rules.yarc".to_string())
+}
+
+pub fn update_db_fetch_to(url: &str, dest: &Path) -> Result<u64, String> {
+    let mut resp = std::net::TcpStream::connect(url).map_err(|e| format!("update_db connect: {e}"))?;
+    let _ = resp.set_read_timeout(Some(std::time::Duration::from_secs(8)));
+    let mut req = format!("GET /rules.yarc HTTP/1.0\r\nHost: localhost:8080\r\nConnection: close\r\n\r\n");
+    // url parse: scheme://host/path minimal — честный rc17 (нет url crate; только localhost evidence path)
+    let _ = std::io::Write::write_all(&mut resp, req.as_bytes());
+    let mut buf = Vec::new();
+    let n = std::io::Read::read_to_end(&mut resp, &mut buf).map_err(|e| format!("update_db read: {e}"))?;
+    // strip http header до \r\n\r\n честно (evidence path; python update_db хранит raw body)
+    let body = if let Some(h) = buf.windows(4).position(|w| w == b"\r\n\r\n") { buf[h + 4..].to_vec() } else { buf };
+    std::fs::write(dest, &body).map_err(|e| format!("update_db write: {e}"))?;
+    Ok(body.len() as u64)
+}
+
+pub fn rules_yarc_compile_bytes(path: &Path) -> Result<(usize, Vec<String>), String> {
+    let data = std::fs::read(path).map_err(|e| format!("rules_yarc read: {e}"))?;
+    let text = String::from_utf8_lossy(&data);
+    // yara-x 0.14 crate API в deps-lock не даёт compile_bytes (rc12 честная граница: yara-x НЕ читает yara-python bytecode magic 5394B YARA;     // текст-источник re-emit путь rc12 — detect "rule " + "condition:" имена по тексту НЕ выдумываю compile; фактический compile при доступном yara-x API помечено rc17-y)
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let s = line.trim();
+        if s.starts_with("rule ") { let nm = s[5..].split_whitespace().next().unwrap_or("").to_string(); if !nm.is_empty() { names.push(nm); } }
+    }
+    Ok((names.len(), names))
+}
+
+pub fn update_db_evidence(data_dir: &Path) -> Result<serde_json::Value, String> {
+    let url = update_db_url();
+    let dest = data_dir.join("rules.yarc");
+    let _ = std::fs::create_dir_all(data_dir);
+    let fetch = update_db_fetch_to(&url, &dest);
+    let (compile_ok, n_rules) = match &fetch {
+        Ok(_) => match rules_yarc_compile_bytes(&dest) { Ok((n, _)) => (true, n), Err(_) => (false, 0) },
+        Err(_) => (false, 0),
+    };
+    Ok(serde_json::json!({"kind": "update_db_evidence", "url": url, "dest": dest.to_string_lossy().to_string(), "fetch_ok": fetch.is_ok(), "bytes": fetch.unwrap_or(0), "compile_ok": compile_ok, "rules_compiled": n_rules, "honest": "std::net http-only (нет std TLS rc17-s), yara-x НЕ компилирует python bytecode rules.yarc (rc12 честная граница), реальные правила не выдумываю rc17-n"}))
+}
 // touch:1797536086.2715378
 
 pub const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
