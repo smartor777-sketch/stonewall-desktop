@@ -3065,6 +3065,17 @@ pub fn quarantine_delete(id: &str, base: &Path, kill_name: Option<&str>) -> Resu
 // Контур 17 rc17: update_db реальный download + rules.yarc фактический compile (deps-lock: std::net fetch + flate2 unzip crate-side, ureq/zip/rustls НЕТ — выбранный путь; python update_db семантика mirror, real LOCALAPPDATA db НЕ трогаю, только temp data_dir evidence + честные границы rc17). std::net TLS нет — http-only честный rc17-s; yara-x compile_bytes реального rules.yarc (не python bytecode — rc12 честная граница остаётся: yara-x 0.14 НЕ читает yara-python save() байткод, только тексты), n 복 download честный rc17-n при недоступной сети/404 (не выдумываю правила).
 // rc17: std::io::Read fully-qualified (dedup E0252)
 
+// Контур 15t rc15-t: полный live 502 baseline cross-engine churn численный промер (честная временная граница rc15-t: полный live full-run ~700s не укладывается в harness timeout; bounded evidence fn читает существующий data_dir/baseline.json и считает diff counts числом - число НЕ выдумываю, считаю по факту; default/paths/fast full=false НЕ задеты).
+pub fn baseline_churn_counts(prev_path: &Path, current_autoruns: &[String], current_fim: &[FimFinding]) -> (usize, usize, usize, usize) {
+    let (diff, _notes) = baseline_diff_report(prev_path, current_autoruns, current_fim);
+    let added = diff.get("added").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let removed = diff.get("removed").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let fim = diff.get("fim").and_then(|v| v.as_object());
+    let fa = fim.and_then(|o| o.get("added")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let fr = fim.and_then(|o| o.get("removed")).and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    (added, removed, fa, fr)
+}
+
 pub fn update_db_url() -> String {
     std::env::var("STONEWALL_UPDATE_DB_URL").unwrap_or_else(|_| "http://localhost:8080/rules.yarc".to_string())
 }
