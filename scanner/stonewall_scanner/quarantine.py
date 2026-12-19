@@ -18,11 +18,22 @@ import os
 
 from . import common
 
-KEY = 0xA5
+SEED = b"stonewall-quarantine-v1"
+
+def quarantine_xor_key():
+    import hashlib
+    h = hashlib.sha256()
+    h.update(SEED)
+    h.update(os.environ.get("QUARANTINE_XOR_KEY", "").encode())
+    return h.digest()
 
 
 def xor(data):
-    return bytes(b ^ KEY for b in data)
+    key = quarantine_xor_key()
+    if not key:
+        return data
+    return bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+
 
 
 def meta_path(qid):
