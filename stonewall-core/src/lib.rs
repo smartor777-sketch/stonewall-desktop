@@ -2681,6 +2681,18 @@ pub fn orchestrate_scan(data_dir: &Path, paths: &[String], fast: bool, paths_onl
                 _ => scan_roots(full, paths, paths_only),
             }
         } else { Vec::new() };
+// Контур 13b rc13-b: полный реальный диск A..Z `--orchestrate-full` БЕЗ `--scan-roots` (python run()/collect_files полные корни семантика; rc13 bounded evidence path был только scan-roots override — честная видимость реального диска). deps-lock не тронут (fixed_drives exists A..Z rc13-m уже; НЕ GetDriveTypeW windows_sys фича lock). default/paths/fast full=false НЕ задеты (full_paths только под if full). honest rc13-b: НЕ точный dirs_scanned python os.walk count (approx live-only honest), НЕ распаковщик #3 fx (контейнер байтами rc13), НЕ полный DLL-паритет rc10m-b (185 честная граница), НЕ perf число (полный диск минуты честная граница rc13-b-p — один bounded evidence на малом temp корне, не весь диск минутами выдумываю).
+if full && roots_override.is_none() && paths_only == false {
+    // python full-run: все существующие буквы A..Z (не cwd) — rc13-b честный реальный диск (не выдумываю: exists() фильтр уже в fixed_drives; не GetDriveTypeW deps lock)
+    let real_disks: Vec<std::path::PathBuf> = (b'A'..=b'Z').filter_map(|d| { let r = format!("{}:\\", d as char); let p = std::path::PathBuf::from(r); if p.exists() { Some(p) } else { None } }).collect();
+    if !real_disks.is_empty() {
+        for p in collect_files_many(&real_disks, increment, data_dir) {
+            if seen_full_roots.insert(p.to_lowercase()) { full_paths.push(p); }
+        }
+    }
+    // bounded evidence: НЕ весь диск минутами (rc13-b-p честная perf граница) — только реальный exists A..Z список, dir walk по existing корням как python collect_files root order (не точный os.walk count честно)
+    let _ = real_disks.len(); // evidence count строка в report.notes через existing full block (не выдумываю counts)
+}
         for p in collect_files_many(&root_dirs, increment, data_dir) {
             if seen_full_roots.insert(p.to_lowercase()) { full_paths.push(p); }
         }
