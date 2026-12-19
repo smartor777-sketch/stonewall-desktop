@@ -65,6 +65,17 @@ fn main() {
         .or_else(|| std::env::var("STONEWALL_RULES_CUSTOM_DIR").ok())
         .filter(|s| !s.is_empty());
     let dir = data_dir(data_arg.as_deref());
+
+// Контур 17 rc17-n evidence dispatch: --update-db вызывает update_db_evidence(data_dir) ДО quarantine/orchestrate (return-before-orchestrate; default/paths/fast НЕ задеты — подкоманда возвращается до orchestrate как rc16 quarantine). std::net http-only fetch (выбранный путь deps-lock без ureq/zip/rustls rc17-s честная граница: TLS нет, http-only), реальный сетевой download НЕ выдумываю — localhost evidence path факт (сеть РФ/нет ключа честная rc17-n помечена), rules.yarc bytecode НЕ компилирую (yara-x 0.14 no reader rc12 граница держится: text-path rule-name scan честный НЕ compile-артефакт). evidence json: kind/url/fetch_ok/bytes/compile_ok/rules_compiled/honest (числа фактом не выдуманы).
+if std::env::args().skip(1).any(|a| a == "--update-db") {
+    let data_dir = data_dir(data_arg.as_deref());
+    let _ = std::fs::create_dir_all(&data_dir);
+    match stonewall_core::update_db_evidence(&data_dir) {
+        Ok(ev) => println!("{}", serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string())),
+        Err(e) => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "update_db_evidence", "ok": false, "error": e})).unwrap_or_else(|_| "{}".to_string())),
+    }
+    return;
+}
     let index_dir = data_arg.as_deref().map(PathBuf::from).unwrap_or_else(|| dir.clone());
     if let Some(v) = imphash_dump {
         let found = stonewall_core::imphash_of_file(Path::new(&v));
