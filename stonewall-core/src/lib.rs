@@ -2476,6 +2476,30 @@ pub fn local_iso_now() -> String { String::new() }
 /// Контур 7 rc7: строковая идентичность autorun-строки crate (row = [hive, sub, name, command/value]):
 /// `location = "{hive}\{sub}"` (как python entry["location"]), формат `"{location}|{name}|{command}"` (python baseline = str(dict)
 /// с path/signer/motw — НЕ 1:1 помечено честно; crate↔crate baseline стабилен).
+/// rc15: python str()/repr единая каноническая текст-форма автозагрузки (dict/array/string mix python baseline И crate rows) —
+/// python single-quote repr эмулируется compact serde_json + замена `"`=>`'` (order python add_autorun keys dict; apostrophe внутри значения поле честная граница rc15-e edge: python repr экранирует ' как \' в отличие от json swap — редко для путей авторун, помечено) белорусский.
+pub fn canon_json_py_repr(value: &serde_json::Value) -> String {
+    let mut s = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
+    let sq = "'".to_string(); s = s.replace('"', &sq);
+    s
+}
+
+pub fn autorun_canon_text(autorun: &serde_json::Value) -> String {
+    match autorun {
+        serde_json::Value::Object(_) | serde_json::Value::Array(_) => canon_json_py_repr(autorun),
+        serde_json::Value::String(s) => s.trim().to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// rc15: snapshot канон (dict/array unified lower via canon_text) identity python _baseline_diff parity rc15.
+pub fn baseline_snapshot_autoruns_canon(report: &ScanReport) -> Vec<String> {
+    let mut v: Vec<String> = report.autoruns.iter().map(|row| autorun_canon_text(&serde_json::json!(row))).filter(|s| !s.trim().is_empty()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 pub fn autorun_identity(row: &[String]) -> String {
     let get = |i: usize| row.get(i).map(|s| s.trim()).unwrap_or("");
     format!("{}\\{}|{}|{}", get(0), get(1), get(2), get(3))
@@ -2483,7 +2507,7 @@ pub fn autorun_identity(row: &[String]) -> String {
 
 /// Контур 7 rc7: python baseline_write snap = sorted({str(a).strip() for a in autoruns if str(a).strip()}).
 pub fn baseline_snapshot_autoruns(report: &ScanReport) -> Vec<String> {
-    let mut v: Vec<String> = report.autoruns.iter().map(|row| autorun_identity(row)).filter(|s| !s.trim().is_empty()).collect();
+    let mut v: Vec<String> = report.autoruns.iter().map(|row| autorun_canon_text(&serde_json::json!(row))).filter(|s| !s.trim().is_empty()).collect(); // rc15 canon python repr identity
     v.sort();
     v.dedup();
     v
@@ -2494,7 +2518,7 @@ struct BaselineSnap<'a> {
     at: &'a str,
     mode: &'a str,
     admin: bool,
-    autoruns: Vec<String>,
+    autoruns: Vec<serde_json::Value>,
     fim: &'a [FimFinding],
 }
 
@@ -2508,7 +2532,7 @@ pub fn baseline_write(out_path: &Path, report: &ScanReport, at: &str) -> std::io
         at,
         mode: &report.mode,
         admin: report.admin,
-        autoruns: baseline_snapshot_autoruns(report),
+        autoruns: report.autoruns.iter().map(|row| serde_json::json!({"location": row.get(0).map(|s| s.as_str()).unwrap_or(""), "name": row.get(1).map(|s| s.as_str()).unwrap_or(""), "command": row.get(2).map(|s| s.as_str()).unwrap_or(""), "path": row.get(3).map(|s| s.as_str()).unwrap_or(""), "signer": row.get(4).map(|s| s.as_str()).unwrap_or(""), "lnk_target": row.get(5).map(|s| s.as_str()).unwrap_or(""), "motw": row.get(6).map(|s| s.as_str()).unwrap_or("")})).collect::<Vec<serde_json::Value>>(), // rc15 writer shape mirror python as_json.autoruns dict order location,name,command,path,signer,lnk_target,motw (cross-engine baseline identity rc15)
         fim: &report.fim,
     };
     let text = serde_json::to_string_pretty(&snap)
@@ -2545,7 +2569,7 @@ pub fn baseline_diff_report(prev_path: &Path, current_autoruns: &[String], curre
     let mut prev_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     if let Some(arr) = prev_v.get("autoruns").and_then(|v| v.as_array()) {
         for a in arr {
-            let s = match a { serde_json::Value::String(s) => s.clone(), other => other.to_string() };
+            let s = autorun_canon_text(a);
             let t = s.trim().to_lowercase();
             if !t.is_empty() { prev_set.insert(t); }
         }
