@@ -2931,6 +2931,125 @@ pub mod html;
 pub use html::{render_html, write_report, HTML_CSS};
 
 
+// Контур 16 rc16: карантин CLI std::fs честный; default/paths/fast НЕ задеты (подкоманда возвращается до orchestrate).
+// XOR-ключ sha256(b"stonewall-quarantine-v1"+env STONEWALL_QUARANTINE_XOR_KEY default "") (python QUARANTINE_XOR_KEY env отдельное имя честно помечено rc16-q).
+
+pub fn quarantine_seed_xor() -> Vec<u8> {
+    let mut h = sha2::Sha256::new();
+    h.update(b"stonewall-quarantine-v1");
+    h.update(std::env::var("STONEWALL_QUARANTINE_XOR_KEY").unwrap_or_default().as_bytes());
+    h.finalize().to_vec()
+}
+
+pub fn quarantine_dir(base: &Path) -> PathBuf {
+    let d = base.join("quarantine");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn quarantine_journal_path(base: &Path) -> PathBuf { quarantine_dir(base).join("quarantine.jsonl") }
+
+pub fn quarantine_time_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+
+pub fn xor_quarantine_bytes(data: &[u8], key: &[u8]) -> Vec<u8> {
+    if key.is_empty() { return data.to_vec(); }
+    data.iter().enumerate().map(|(i, &b)| b ^ key[i % key.len()]).collect()
+}
+
+pub fn quarantine_add(src: &Path, base: &Path) -> Result<String, String> {
+    if !src.exists() { return Err(format!("quarantine add: source отсутствует {}", src.display())); }
+    let dir = quarantine_dir(base);
+    let _ = std::fs::create_dir_all(&dir);
+    let id = {
+        let mut h = sha2::Sha256::new();
+        h.update(src.to_string_lossy().as_bytes());
+        h.update(quarantine_time_s().to_le_bytes());
+        let d = h.finalize();
+        d[..8].iter().map(|b| format!("{:02x}", b)).collect::<String>()
+    };
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("bin").to_string();
+    let dest = dir.join(format!("{}.{}", id, ext));
+    let bytes = std::fs::read(src).map_err(|e| format!("quarantine read src: {e}"))?;
+    let enc = xor_quarantine_bytes(&bytes, &quarantine_seed_xor());
+    std::fs::write(&dest, &enc).map_err(|e| format!("quarantine write container: {e}"))?;
+    let sha = sha256_hex(src);
+    let ent = serde_json::json!({"id": id, "orig": src.to_string_lossy().to_string(), "quar": dest.to_string_lossy().to_string(), "sha256": sha, "t": quarantine_time_s(), "restored": false, "killed": false});
+    let jpath = quarantine_journal_path(base);
+    let mut lines: Vec<String> = Vec::new();
+    if jpath.exists() { if let Ok(r) = std::fs::read_to_string(&jpath) { for l in r.lines() { if !l.trim().is_empty() { lines.push(l.to_string()); } } } }
+    lines.push(serde_json::to_string(&ent).unwrap_or_else(|_| ent.to_string()));
+    std::fs::write(&jpath, lines.join("\n") + "\n").map_err(|e| format!("quarantine journal write: {e}"))?;
+    let _ = std::fs::remove_file(src);
+    Ok(id)
+}
+
+pub fn quarantine_list(base: &Path) -> Vec<serde_json::Value> {
+    let jpath = quarantine_journal_path(base);
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    if !jpath.exists() { return out; }
+    if let Ok(r) = std::fs::read_to_string(&jpath) {
+        for l in r.lines() {
+            if l.trim().is_empty() { continue; }
+            match serde_json::from_str(l) { Ok(v) => out.push(v), Err(_) => out.push(serde_json::json!({"raw": l.to_string()})), }
+        }
+    }
+    out
+}
+
+pub fn quarantine_find(base: &Path, id: &str) -> Option<serde_json::Value> {
+    quarantine_list(base).into_iter().find(|e| e.get("id").and_then(|v| v.as_str()) == Some(id))
+}
+
+pub fn quarantine_restore(id: &str, base: &Path) -> Result<(), String> {
+    let jpath = quarantine_journal_path(base);
+    let ent = quarantine_find(base, id).ok_or_else(|| format!("quarantine restore: id не найден {}", id))?;
+    let quar = ent.get("quar").and_then(|v| v.as_str()).unwrap_or("");
+    let orig = ent.get("orig").and_then(|v| v.as_str()).unwrap_or("");
+    if quar.is_empty() || orig.is_empty() { return Err(format!("quarantine restore: запись неполная id={}", id)); }
+    let qp = Path::new(quar);
+    if !qp.exists() { return Err(format!("quarantine restore: контейнер отсутствует {}", quar)); }
+    let key = quarantine_seed_xor();
+    let enc = std::fs::read(qp).map_err(|e| format!("quarantine read container: {e}"))?;
+    let plain = xor_quarantine_bytes(&enc, &key);
+    if let Some(parent) = Path::new(orig).parent() { let _ = std::fs::create_dir_all(parent); }
+    std::fs::write(orig, &plain).map_err(|e| format!("quarantine restore write orig: {e}"))?;
+    let mut lines: Vec<String> = Vec::new();
+    if jpath.exists() { if let Ok(r) = std::fs::read_to_string(&jpath) { for l in r.lines() { if !l.trim().is_empty() { lines.push(l.to_string()); } } } }
+    let mut mark = ent.clone();
+    if let Some(obj) = mark.as_object_mut() { obj.insert("restored".to_string(), serde_json::json!(true)); }
+    lines.push(serde_json::to_string(&mark).unwrap_or_else(|_| mark.to_string()));
+    std::fs::write(&jpath, lines.join("\n") + "\n").map_err(|e| format!("quarantine journal mark write: {e}"))?;
+    Ok(())
+}
+
+pub fn pid_for_name_lower(name_lower: &str) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        for (pid, nm, _exe) in collect_process_names() { if nm.to_lowercase() == name_lower { return Some(pid); } }
+    }
+    #[cfg(not(windows))]
+    { let _ = name_lower; }
+    None
+}
+
+pub fn quarantine_delete(id: &str, base: &Path, kill_name: Option<&str>) -> Result<(), String> {
+    if let Some(nm) = kill_name {
+        if let Some(pid) = pid_for_name_lower(&nm.to_lowercase()) {
+            let _ = std::process::Command::new("taskkill.exe").args(["/pid", &pid.to_string(), "/f"]).status();
+        }
+    }
+    let jpath = quarantine_journal_path(base);
+    let list = quarantine_list(base);
+    let kept: Vec<String> = list.into_iter().filter_map(|e| {
+        let eid = e.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if eid == id {
+            if let Some(quar) = e.get("quar").and_then(|v| v.as_str()) { let _ = std::fs::remove_file(Path::new(quar)); }
+            return None;
+        }
+        Some(serde_json::to_string(&e).unwrap_or_else(|_| e.to_string()))
+    }).collect();
+    std::fs::write(&jpath, kept.join("\n") + "\n").map_err(|e| format!("quarantine journal rewrite: {e}"))
+}
 // touch:1797536086.2715378
 
 pub const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";

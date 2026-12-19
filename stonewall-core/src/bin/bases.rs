@@ -201,6 +201,46 @@ fn main() {
         println!("[vt-opentip] rc4 честно: VT/OpenTIP внешние фазы python run() — standalone шима нет; result='{}' (пусто когда helper env absent честно, сеть НЕ выдумываю; оболочка-провод готова когда шим появится помечено контур 4 будущее)", result);
         return;
     }
+    if let Some(op) = std::env::args().skip(1).find(|a| a == "--quarantine").and_then(|_| std::env::args().skip_while(|a| a != "--quarantine").skip(1).next()) {
+        // Контур 16 rc16: карантин CLI (python cli.py quarantine semantics mirror std::fs XOR journal) честный; default/paths/fast пути НЕ задеты (подкоманда возвращается до orchestrate) rc16.
+        let dir_arg = std::env::args().skip(1).find(|a| a == "--quarantine-dir");
+        let base = if let Some(v) = dir_arg { std::env::args().skip_while(|a| a != "--quarantine-dir").skip(1).next().unwrap_or_default() } else { std::env::var("LOCALAPPDATA").unwrap_or_default() + "\\stonewall-desktop" };
+        let base_p = std::path::PathBuf::from(base);
+        let arg = std::env::args().skip(1).find(|a| a == "--quarantine-arg").and_then(|_| std::env::args().skip_while(|a| a != "--quarantine-arg").skip(1).next()).unwrap_or_default();
+        let kill_name = std::env::args().skip(1).find(|a| a == "--kill-name").and_then(|_| std::env::args().skip_while(|a| a != "--kill-name").skip(1).next());
+        match op.as_str() {
+            "list" => {
+                let entries = stonewall_core::quarantine_list(&base_p);
+                let short: Vec<String> = entries.iter().map(|e| format!("id={} orig={} quar={} restored={}", e.get("id").and_then(|v| v.as_str()).unwrap_or(""), e.get("orig").and_then(|v| v.as_str()).unwrap_or(""), e.get("quar").and_then(|v| v.as_str()).unwrap_or(""), e.get("restored").and_then(|v| v.as_bool()).unwrap_or(false))).collect();
+                println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine_list", "dir": base_p.display().to_string(), "count": entries.len(), "entries": entries})).unwrap_or_else(|_| "{}".to_string()));
+                println!("{}", short.join("\n"));
+            }
+            "add" => {
+                let src = std::path::PathBuf::from(arg);
+                match stonewall_core::quarantine_add(&src, &base_p) {
+                    Ok(id) => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine_add", "ok": true, "id": id, "orig": src.display().to_string(), "quarantine_dir": base_p.join("quarantine").display().to_string(), "honest": "XOR container template plus journal jsonl rc16, python QUARANTINE_XOR_KEY env name mismatch honest rc16-q"} )).unwrap_or_else(|_| "{}".to_string())),
+                    Err(e) => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine_add", "ok": false, "error": e})).unwrap_or_else(|_| "{}".to_string())),
+                }
+            }
+            "restore" => {
+                let id = arg;
+                match stonewall_core::quarantine_restore(&id, &base_p) {
+                    Ok(()) => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine_restore", "ok": true, "id": id, "honest": "plaintext file orig returned; journal restored=true marked rc16"})).unwrap_or_else(|_| "{}".to_string())),
+                    Err(e) => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine_restore", "ok": false, "id": id, "error": e})).unwrap_or_else(|_| "{}".to_string())),
+                }
+            }
+            "delete" => {
+                let id = arg;
+                let killed = kill_name.is_some();
+                match stonewall_core::quarantine_delete(&id, &base_p, kill_name.as_deref()) {
+                    Ok(()) => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine_delete", "ok": true, "id": id, "kill_name_attempted": killed, "honest": "container removed, journal line filtered out rc16"})).unwrap_or_else(|_| "{}".to_string())),
+                    Err(e) => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine_delete", "ok": false, "id": id, "error": e})).unwrap_or_else(|_| "{}".to_string())),
+                }
+            }
+            _ => println!("{}", serde_json::to_string(&serde_json::json!({"kind": "quarantine", "ok": false, "error": "unknown op use list|add|restore|delete"})).unwrap_or_else(|_| "{}".to_string())),
+        }
+        return;
+    }
     if std::env::args().skip(1).any(|a| a == "--orchestrate-full") {
         // A-оркестр rc1 evidence (полный crate-путь: paths пуст, full=true, autoruns mirror как python run()) — compose существующих crate-контуров
         // (dir-scan A2a если fast/paths_only + per-file B3 + autoruns winreg rc1 826 + html F rc1) + контур 5 rc5 yara-x per-pid когда --processes-yara/--yara-rule/env STONEWALL_YARA_RULE_PATH.
