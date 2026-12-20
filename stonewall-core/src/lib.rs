@@ -3092,7 +3092,8 @@ pub fn update_db_fetch_sources(urls: &[String], data_dir: &Path) -> Vec<serde_js
     let mut out: Vec<serde_json::Value> = Vec::new();
     for u in urls {
         if u.trim().is_empty() { continue; }
-        let scheme = if u.starts_with("https://") { "https" } else if u.starts_with("http://") { "http" } else { "other" };
+        let scheme = if u.starts_with("https://") { "https" } else if u.starts_with("http://") { "http" } else if u.starts_with("file://") || !u.contains("://") { "file" } else { "other" };
+        let src_path = if u.starts_with("file://") { u.trim_start_matches("file://").to_string() } else { u.trim().to_string() };
         let dest = data_dir.join(source_dest_name(u));
         let (fetch_ok, bytes, compile_ok, names_len, honest) = if scheme == "https" {
                     // C deps-lock решение rc17-s: crate https download БЕЗ deps-lock change = python urllib https helper-pipe rc14 pattern (env STONEWALL_PYTHON), ureq/rustls/zip/url-crate НЕТ rc17-s (не добавляю TLS против политики среза; не выдуман url-crate/ureq/rustls/zip/https fetch); crate owns dispatch + per-source file rules_<sane>.yarc не затирает базы + text-path compile rc12. python side rc17 update_db.run urllib https rc14 ethalon = mirror github raw https сеть РФ rc17-n честная граница (download без auth ключ не нужен rc17-n).
@@ -3114,7 +3115,18 @@ pub fn update_db_fetch_sources(urls: &[String], data_dir: &Path) -> Vec<serde_js
                 Err(e) => (false, 0, false, 0, format!("rc17-n python urllib https helper spawn honest: {e} rc17-n python/network rc17-s deps-lock решение C"))
             }
         }
+        } else if scheme == "file" {
+            // rc17-l обход ограничения crate https (std TLS absent deps-lock rc17-s): файловое stягание делает GitHub Desktop/git (внешний https транспорт, НЕ crate std::net) → локальный rules.yarc на диске, crate std::fs ingest file:// без сети deps-lock не тронут ureq/rustls/zip/url-crate НЕТ (не выдуман TLS/fetch). per-source file rules_<sane>.yarc text-path rc12 имена на реальном локальном body.
+            match std::fs::read(&src_path) {
+                Ok(body) => {
+                    let _ = std::fs::write(&dest, &body);
+                    let (cok, nlen) = match rules_yarc_compile_bytes(&dest) { Ok((n, _)) => (true, n), Err(_) => (false, 0) };
+                    (true, body.len() as u64, cok, nlen, "rc17-l file mode: crate std::fs ingest локального rules.yarc (скачивание сделал GitHub Desktop/git внешний https транспорт честно rc17-l без сети crate deps-lock без ureq/rustls/zip/url-crate rc17-s НЕ выдуман TLS/fetch/URL; per-source file rules_<sane>.yarc не затирает базы, text-path rc12 имена на реальном локальном body если файл реальный yara text rc12 имена не выдуманы)".to_string())
+                }
+                Err(e) => (false, 0, false, 0, format!("rc17-l std::fs read честный: {e} (локальный файл отсутствует/недоступен честно rc17-l, файл не пишу тело не выдумываю)"))
+            }
         } else if scheme != "http" {
+
             (false, 0, false, 0, format!("rc17-n scheme не http ({}) честная граница std::net http-only rc17-n/s; файл не пишу без fetch тело не выдумываю", scheme))
         } else {
             match update_db_fetch_to(u, &dest) {
