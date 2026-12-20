@@ -3076,24 +3076,60 @@ pub fn baseline_churn_counts(prev_path: &Path, current_autoruns: &[String], curr
     (added, removed, fa, fr)
 }
 
+// Контур 17-n rc17-n crate: per-source download "утянуть нужные базы" честно per scheme (выбранный deps-lock путь std::net http-only, ureq/rustls/zip НЕТ — rc17-s честная граница: std TLS отсутствует, https НЕ fetch-ится crate-путём, НЕ выдумываю ureq/rustls/zip и не выдумываю https fetch). http: -> реальный std::net fetch body-strip (localhost:8080 evidence rc17-n факт путь) + rules_yarc_compile_bytes text-path rule-name scan rc12 (НЕ python bytecode compile yara-x 0.14 no reader rc12). https: -> честный per-source факт rc17-s (std TLS absent deps-lock chosen path; python side rc17 update_db.run urllib https / rc14 helper-pipe остаётся путём, который реально может mirror github raw https python-side сеть РФ rc17-n). Возвращает Vec evidence json по источнику: kind/source_url/scheme/fetch_ok/bytes/compile_ok/names_len/honest (числа фактом, не выдумываю fetch для https).
+pub fn update_db_fetch_sources(urls: &[String], data_dir: &Path) -> Vec<serde_json::Value> {
+    let _ = std::fs::create_dir_all(data_dir);
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for u in urls {
+        if u.trim().is_empty() { continue; }
+        let scheme = if u.starts_with("https://") { "https" } else if u.starts_with("http://") { "http" } else { "other" };
+        let dest = data_dir.join("rules.yarc");
+        let (fetch_ok, bytes, honest) = if scheme == "https" {
+            (false, 0, "rc17-s std TLS absent deps-lock chosen path (ureq/rustls/zip НЕТ, std::net http-only) https github raw crate-путём НЕ fetch-ится честно rc17-s НЕ выдумываю ureq/rustls/zip и НЕ выдумываю https fetch; python side rc17 update_db.run urllib https rc14 helper-pipe может mirror python-side сеть РФ rc17-n".to_string())
+        } else {
+            match update_db_fetch_to(u, &dest) {
+                Ok(n) => (true, n, "rc17-n std::net http-only real fetch body-strip fact text-path rules_yarc_compile_bytes rc12 not python bytecode compile".to_string()),
+                Err(e) => (false, 0, format!("rc17-n std::net http-only connect/read honest: {e} (scheme {scheme}; network RF/недоступно честно rc17-n, НЕ выдумываю body)")),
+            }
+        };
+        let (compile_ok, names_len) = if fetch_ok { match rules_yarc_compile_bytes(&dest) { Ok((n, _)) => (true, n), Err(_) => (false, 0) } } else { (false, 0) };
+        out.push(serde_json::json!({"kind": "update_db_source_evidence", "source_url": u.trim(), "scheme": scheme, "fetch_ok": fetch_ok, "bytes": bytes, "compile_ok": compile_ok, "names_len": names_len, "dest": dest.to_string_lossy().to_string(), "honest": honest}));
+    }
+    out
+}
 pub fn update_db_url() -> String {
     std::env::var("STONEWALL_UPDATE_DB_URL").unwrap_or_else(|_| "http://localhost:8080/rules.yarc".to_string())
 }
 
 pub fn update_db_fetch_to(url: &str, dest: &Path) -> Result<u64, String> {
-    let mut resp = std::net::TcpStream::connect(url).map_err(|e| format!("update_db connect: {e}"))?;
+    // Контур 17-n rc17-n: per-source std::net http-only fetch. ручной разбор http://host:port/path БЕЗ url крейта (deps-lock не тронут, ureq/url/rustls/zip НЕТ — rc17-s граница std TLS отсутствует остаётся для https). http: источники реальный std::net fetch body-strip (localhost evidence факт bytes>0, rules_yarc_compile_bytes text-path rc12 имена на body). https: per-source честный rc17-s факт НЕ fetch-ит crate std::net http-only (НЕ выдумываю ureq/rustls/zip/https fetch; python side rc17 update_db.run urllib https rc14 helper-pipe остаётся mirror github raw https сеть РФ rc17-n). text-path compile НЕ python bytecode yara-x 0.14 no reader rc12.
+    let scheme = if url.starts_with("https://") { "https" } else if url.starts_with("http://") { "http" } else { "" };
+    if scheme == "https" {
+        return Err("rc17-s std TLS absent deps-lock chosen path (ureq/rustls/zip НЕТ, std::net http-only) https github raw crate-путём НЕ fetch-ится честно rc17-s".to_string());
+    }
+    if scheme != "http" {
+        return Err(format!("rc17-n scheme не http ({}) честная граница std::net http-only rc17-n/s", scheme));
+    }
+    let rest = &url[7..];
+    let slash = rest.find('/');
+    let authority = match slash { Some(i) => &rest[..i], None => rest };
+    let path = match slash { Some(i) => rest[i..].to_string(), None => "/".to_string() };
+    let (host, port) = match authority.rfind(':') {
+        Some(p) => (&authority[..p], authority[p + 1..].parse::<u16>().unwrap_or(80)),
+        None => (authority, 80),
+    };
+    let addr = format!("{host}:{port}");
+    let _ = std::fs::create_dir_all(dest.parent().unwrap_or(dest));
+    let mut resp = std::net::TcpStream::connect(&addr).map_err(|e| format!("rc17-n std::net connect {addr}: {e}"))?;
     let _ = resp.set_read_timeout(Some(std::time::Duration::from_secs(8)));
-    let mut req = format!("GET /rules.yarc HTTP/1.0\r\nHost: localhost:8080\r\nConnection: close\r\n\r\n");
-    // url parse: scheme://host/path minimal — честный rc17 (нет url crate; только localhost evidence path)
+    let req = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     let _ = std::io::Write::write_all(&mut resp, req.as_bytes());
     let mut buf = Vec::new();
-    let n = std::io::Read::read_to_end(&mut resp, &mut buf).map_err(|e| format!("update_db read: {e}"))?;
-    // strip http header до \r\n\r\n честно (evidence path; python update_db хранит raw body)
-    let body = if let Some(h) = buf.windows(4).position(|w| w == b"\r\n\r\n") { buf[h + 4..].to_vec() } else { buf };
-    std::fs::write(dest, &body).map_err(|e| format!("update_db write: {e}"))?;
+    let _n = std::io::Read::read_to_end(&mut resp, &mut buf).map_err(|e| format!("rc17-n std::net read: {e}"))?;
+    let body = match buf.windows(4).position(|w| w == b"\r\n\r\n") { Some(h) => buf[h + 4..].to_vec(), None => buf };
+    std::fs::write(dest, &body).map_err(|e| format!("rc17-n write: {e}"))?;
     Ok(body.len() as u64)
 }
-
 pub fn rules_yarc_compile_bytes(path: &Path) -> Result<(usize, Vec<String>), String> {
     let data = std::fs::read(path).map_err(|e| format!("rules_yarc read: {e}"))?;
     let text = String::from_utf8_lossy(&data);

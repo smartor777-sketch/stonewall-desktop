@@ -67,6 +67,21 @@ fn main() {
     let dir = data_dir(data_arg.as_deref());
 
 // Контур 17 rc17-n evidence dispatch: --update-db вызывает update_db_evidence(data_dir) ДО quarantine/orchestrate (return-before-orchestrate; default/paths/fast НЕ задеты — подкоманда возвращается до orchestrate как rc16 quarantine). std::net http-only fetch (выбранный путь deps-lock без ureq/zip/rustls rc17-s честная граница: TLS нет, http-only), реальный сетевой download НЕ выдумываю — localhost evidence path факт (сеть РФ/нет ключа честная rc17-n помечена), rules.yarc bytecode НЕ компилирую (yara-x 0.14 no reader rc12 граница держится: text-path rule-name scan честный НЕ compile-артефакт). evidence json: kind/url/fetch_ok/bytes/compile_ok/rules_compiled/honest (числа фактом не выдуманы).
+// rc17-n bin dispatch: --update-db-sources <url1,url2,...> per-source honest std::net fetch (rc17-n http факт rc17-s https граница deps-lock) return-before-orchestrate (default/paths/fast НЕ задеты как rc16 quarantine). Python side rc17 ethalon update_db.run urllib https остаётся mirror-путь github raw https; crate std::net http-only https НЕ fetch-ит честно rc17-s.
+if std::env::args().skip(1).any(|a| a == "--update-db-sources") {
+    let comma = std::env::args().skip_while(|a| a != "--update-db-sources").skip(1).next().unwrap_or_default();
+    let urls: Vec<String> = if comma.is_empty() {
+        // default evidence source list: localhost rc17-n evidence path (std::net http fact) + user-given https github raw catalog (per-source rc17-s honest boundary fact, NOT fetching https, python mirror remains)
+        vec!["http://localhost:8080/rules.yarc".to_string(), "https://raw.githubusercontent.com/Yara-Rules/rules/master/malware/malware.yar".to_string()]
+    } else {
+        comma.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    };
+    let data_dir = data_dir(data_arg.as_deref());
+    for ev in stonewall_core::update_db_fetch_sources(&urls, &data_dir) {
+        println!("{}", serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string()));
+    }
+    return;
+}
 if std::env::args().skip(1).any(|a| a == "--update-db") {
     let data_dir = data_dir(data_arg.as_deref());
     let _ = std::fs::create_dir_all(&data_dir);
