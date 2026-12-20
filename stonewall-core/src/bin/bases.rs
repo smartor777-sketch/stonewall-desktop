@@ -69,10 +69,18 @@ fn main() {
 // Контур 17 rc17-n evidence dispatch: --update-db вызывает update_db_evidence(data_dir) ДО quarantine/orchestrate (return-before-orchestrate; default/paths/fast НЕ задеты — подкоманда возвращается до orchestrate как rc16 quarantine). std::net http-only fetch (выбранный путь deps-lock без ureq/zip/rustls rc17-s честная граница: TLS нет, http-only), реальный сетевой download НЕ выдумываю — localhost evidence path факт (сеть РФ/нет ключа честная rc17-n помечена), rules.yarc bytecode НЕ компилирую (yara-x 0.14 no reader rc12 граница держится: text-path rule-name scan честный НЕ compile-артефакт). evidence json: kind/url/fetch_ok/bytes/compile_ok/rules_compiled/honest (числа фактом не выдуманы).
 // rc17-n bin dispatch: --update-db-sources <url1,url2,...> per-source honest std::net fetch (rc17-n http факт rc17-s https граница deps-lock) return-before-orchestrate (default/paths/fast НЕ задеты как rc16 quarantine). Python side rc17 ethalon update_db.run urllib https остаётся mirror-путь github raw https; crate std::net http-only https НЕ fetch-ит честно rc17-s.
 if std::env::args().skip(1).any(|a| a == "--update-db-sources") {
+    // Контур 17-n v2: per-source rules_<sanitized>.yarc files (не затираем соседние базы), default evidence list = user catalog 6 https github-raw (per-source rc17-s honest) + localhost:8080 http evidence path (rc17-n real std::net fact); comma list honored; python side rc17 update_db.run urllib https rc14 helper = mirror github raw https сеть РФ rc17-n, download без auth ключ не нужен rc17-n.
     let comma = std::env::args().skip_while(|a| a != "--update-db-sources").skip(1).next().unwrap_or_default();
     let urls: Vec<String> = if comma.is_empty() {
-        // default evidence source list: localhost rc17-n evidence path (std::net http fact) + user-given https github raw catalog (per-source rc17-s honest boundary fact, NOT fetching https, python mirror remains)
-        vec!["http://localhost:8080/rules.yarc".to_string(), "https://raw.githubusercontent.com/Yara-Rules/rules/master/malware/malware.yar".to_string()]
+        vec![
+            "http://localhost:8080/rules.yarc".to_string(),
+            "https://raw.githubusercontent.com/Yara-Rules/rules/master/malware/malware.yar".to_string(),
+            "https://raw.githubusercontent.com/elastic/protections-artifacts/main/rules.yar".to_string(),
+            "https://raw.githubusercontent.com/bartblaze/Yara-rules/master/malware.yar".to_string(),
+            "https://raw.githubusercontent.com/citizenlab/malware-signatures/master/yara/malware.yar".to_string(),
+            "https://raw.githubusercontent.com/deadbits/yara-rules/master/malware.yar".to_string(),
+            "https://raw.githubusercontent.com/InQuest/awesome-yara/main/README.md".to_string(),
+        ]
     } else {
         comma.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
     };

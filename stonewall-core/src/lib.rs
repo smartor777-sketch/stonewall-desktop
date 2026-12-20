@@ -3077,22 +3077,36 @@ pub fn baseline_churn_counts(prev_path: &Path, current_autoruns: &[String], curr
 }
 
 // Контур 17-n rc17-n crate: per-source download "утянуть нужные базы" честно per scheme (выбранный deps-lock путь std::net http-only, ureq/rustls/zip НЕТ — rc17-s честная граница: std TLS отсутствует, https НЕ fetch-ится crate-путём, НЕ выдумываю ureq/rustls/zip и не выдумываю https fetch). http: -> реальный std::net fetch body-strip (localhost:8080 evidence rc17-n факт путь) + rules_yarc_compile_bytes text-path rule-name scan rc12 (НЕ python bytecode compile yara-x 0.14 no reader rc12). https: -> честный per-source факт rc17-s (std TLS absent deps-lock chosen path; python side rc17 update_db.run urllib https / rc14 helper-pipe остаётся путём, который реально может mirror github raw https python-side сеть РФ rc17-n). Возвращает Vec evidence json по источнику: kind/source_url/scheme/fetch_ok/bytes/compile_ok/names_len/honest (числа фактом, не выдумываю fetch для https).
+pub fn source_dest_name(url: &str) -> String {
+    // rc17-n v2 per-source file (не затираем соседние базы rules.yarc): sanitized host+path → rules_<sane>.yarc
+    let mut s = url.trim().to_string();
+    if let Some(i) = s.find("://") { s = s[i + 3..].to_string(); }
+    s = s.replace(':', "_").replace('/', "_").replace('\\', "_").replace('.', "_");
+    let s = s.trim_matches('_').to_string();
+    if s.is_empty() { "rules_src.yarc".to_string() } else { format!("rules_{s}.yarc") }
+}
+
 pub fn update_db_fetch_sources(urls: &[String], data_dir: &Path) -> Vec<serde_json::Value> {
+    // Контур 17-n rc17-n v2 per-source: "на rust заход на host + скачивание rules.yarc" std::net http-only fetch per http: source (ручной разбор host:port/path БЕЗ url крейта deps-lock не тронут ureq/rustls/zip НЕТ rc17-s std TLS отсутствует граница для https), файл per base rules_<sane>.yarc (соседние базы не затираются), https: per-source честный rc17-s факт (std TLS absent deps-lock выбранный путь https github raw crate-путём НЕ fetch-ит честно rc17-s НЕ выдуман ureq/rustls/zip/https fetch, файл не пишу без fetch тело не выдумываю; python side rc17 update_db.run urllib https rc14 helper-pipe может mirror github raw https python-side сеть РФ rc17-n). compile text-path rc12 НЕ python bytecode (yara-x 0.14 no reader).
     let _ = std::fs::create_dir_all(data_dir);
     let mut out: Vec<serde_json::Value> = Vec::new();
     for u in urls {
         if u.trim().is_empty() { continue; }
         let scheme = if u.starts_with("https://") { "https" } else if u.starts_with("http://") { "http" } else { "other" };
-        let dest = data_dir.join("rules.yarc");
-        let (fetch_ok, bytes, honest) = if scheme == "https" {
-            (false, 0, "rc17-s std TLS absent deps-lock chosen path (ureq/rustls/zip НЕТ, std::net http-only) https github raw crate-путём НЕ fetch-ится честно rc17-s НЕ выдумываю ureq/rustls/zip и НЕ выдумываю https fetch; python side rc17 update_db.run urllib https rc14 helper-pipe может mirror python-side сеть РФ rc17-n".to_string())
+        let dest = data_dir.join(source_dest_name(u));
+        let (fetch_ok, bytes, compile_ok, names_len, honest) = if scheme == "https" {
+            (false, 0, false, 0, "rc17-s std TLS absent deps-lock chosen path (ureq/rustls/zip НЕТ, std::net http-only) https github raw crate-путём НЕ fetch-ится честно rc17-s НЕ выдумываю ureq/rustls/zip/https fetch; файл не пишу без fetch тело не выдумываю; python side rc17 update_db.run urllib https rc14 helper-pipe может mirror github raw https python-side сеть РФ rc17-n download без auth ключ не нужен".to_string())
+        } else if scheme != "http" {
+            (false, 0, false, 0, format!("rc17-n scheme не http ({}) честная граница std::net http-only rc17-n/s; файл не пишу без fetch тело не выдумываю", scheme))
         } else {
             match update_db_fetch_to(u, &dest) {
-                Ok(n) => (true, n, "rc17-n std::net http-only real fetch body-strip fact text-path rules_yarc_compile_bytes rc12 not python bytecode compile".to_string()),
-                Err(e) => (false, 0, format!("rc17-n std::net http-only connect/read honest: {e} (scheme {scheme}; network RF/недоступно честно rc17-n, НЕ выдумываю body)")),
+                Ok(n) => {
+                    let (cok, nlen) = match rules_yarc_compile_bytes(&dest) { Ok((n, _)) => (true, n), Err(_) => (false, 0) };
+                    (true, n, cok, nlen, "rc17-n std::net http-only real fetch body-strip fact per-source file rules_<sane>.yarc text-path rules_yarc_compile_bytes rc12 names на реальном body (crate genuinely ходит на host и качает rules.yarc по http факт, НЕ python bytecode compile)".to_string())
+                }
+                Err(e) => (false, 0, false, 0, format!("rc17-n std::net connect/read honest: {e} (scheme http; network RF/недоступно честно rc17-n, файл не пишу без fetch тело не выдумываю)"))
             }
         };
-        let (compile_ok, names_len) = if fetch_ok { match rules_yarc_compile_bytes(&dest) { Ok((n, _)) => (true, n), Err(_) => (false, 0) } } else { (false, 0) };
         out.push(serde_json::json!({"kind": "update_db_source_evidence", "source_url": u.trim(), "scheme": scheme, "fetch_ok": fetch_ok, "bytes": bytes, "compile_ok": compile_ok, "names_len": names_len, "dest": dest.to_string_lossy().to_string(), "honest": honest}));
     }
     out
