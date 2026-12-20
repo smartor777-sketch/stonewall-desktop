@@ -80,6 +80,12 @@ if std::env::args().skip(1).any(|a| a == "--update-db-sources") {
             "https://raw.githubusercontent.com/citizenlab/malware-signatures/master/yara/malware.yar".to_string(),
             "https://raw.githubusercontent.com/deadbits/yara-rules/master/malware.yar".to_string(),
             "https://raw.githubusercontent.com/InQuest/awesome-yara/main/README.md".to_string(),
+            // вход пользователя "пример прямых url yara" (blob→raw маппинг: github blob URL = HTML страница НЕ yara text body → catalog raw.githubusercontent.com path факт rc17-n/s; blob не пишу в catalog факт)
+            "https://raw.githubusercontent.com/Yara-Rules/rules/master/utils/url.yar".to_string(),
+            "https://raw.githubusercontent.com/Yara-Rules/rules/master/email/urls.yar".to_string(),
+            "https://raw.githubusercontent.com/chainguard-dev/malcontent/main/rules/net/url/embedded.yara".to_string(),
+            "https://raw.githubusercontent.com/InQuest/yara-rules/master/IQY_File_With_Suspicious_URL.rule".to_string(),
+            "https://raw.githubusercontent.com/InQuest/yara-rules/master/IQY_File.rule".to_string(),
         ]
     } else {
         comma.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
